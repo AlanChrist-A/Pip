@@ -1,0 +1,41 @@
+# Security and privacy
+
+## What leaves the laptop
+
+Nothing is sent to the project's author. Pip has no server and collects no usage data. It contacts these services, most of them only after you set them up:
+
+| Service | When | What it gets |
+|---|---|---|
+| Notion | You add a token | Reads your to-do page, ticks and edits to-dos |
+| Gmail | You add an app password | Reads unread mail. The only change it makes is marking a message read when you ask |
+| Groq, Gemini, Deepgram, OpenRouter, NVIDIA, Cerebras, Ollama cloud models | You add a key or choose them | Questions, unclear commands and speech |
+| Wispr Flow | You use it for voice | Your speech, through its own app |
+| Hacker News, Reddit, Techmeme, The Verge, BleepingComputer, Ars Technica | News is on (the default) | An ordinary request for public headlines |
+| Your own Cloudflare relay | You deploy one | Encrypted bytes it can't read |
+
+Mail verdicts and screen text used to write prompts go only to a model on your laptop, through Ollama. If that isn't available, Pip shows a plain list instead of using the cloud. Asking a question about your screen is different: in Cloud mode, the question and what it needs from the screen go to the AI service you chose. Switch to Local for private things.
+
+Free AI plans may use what you send to improve their models, so don't dictate anything secret.
+
+## Where secrets are kept
+
+Keys, tokens, the Gmail app password, the phone pairing and the relay key are encrypted for your Windows account (DPAPI) in `%APPDATA%\DeskPip`. None of them belong in this repo, and `.gitignore` blocks the usual files.
+
+## The link to the phone
+
+- **Encryption:** TLS 1.2. The phone accepts only the one certificate it was given at pairing.
+- **Pairing:** happens over USB, with a new random 256-bit key each time. Pairing again cancels the old one.
+- **Allowed commands only:** the laptop acts on a fixed list and ignores everything else.
+- **Laptop locked:** no mouse, keyboard or buttons. To-dos, notes, scans and music keys still work.
+- **Away from home:** a shorter list. Never the mouse, keyboard, steering, clipboard or screenshots.
+- **Clipboard:** copied only when you tap, and never when a password manager has marked it private.
+- **Microphone:** needs a hold, never a tap.
+
+## Known limits
+
+- The phone app is built as debuggable, because pairing relies on it. Anyone with the unlocked phone and an approved USB cable can read the app's files, including its keys. If the phone is lost, use **Unpair phone** and change the relay key.
+- An old phone gets no security updates. The app keeps little on it: its keys, your to-dos, the last briefing, and notes and scans waiting for the laptop. Avoid using such a phone for anything important.
+
+## Reporting a problem
+
+Please use GitHub's private report form if the repo's **Security** tab offers it. Otherwise open an issue that says you found something, without the details.

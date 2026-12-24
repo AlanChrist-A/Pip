@@ -1,0 +1,16 @@
+# PipPhone design
+
+**World:** Pip's house, a side-on cutaway in chunky pixels. Every room is a feature and its props are the data: notes on the study board are open to-dos, letters in the pigeonholes are new messages, the rooftop tank is the battery, chimney smoke is processor load, Pip acts out what Claude is doing. Tapping a room flies the camera in and a split-flap departure board takes over.
+
+- Landscape only, 854x480 units, drawn as quads in one batch (`src/gfx.rs`). 60 fps; about half that after 6 idle seconds.
+- **Type:** the phone's own Roboto Condensed Bold. Signs 23, room titles 42, flaps 34, clock 58. Nothing below 22.
+- **Colour:** ink 1B1A21, cream F7ECD3. Amber FFB52E = active or tappable, green 7FD48A = done or fine, red FF6B5E = needs you or late. Each room has one wall colour (`ROOMS` in `src/house.rs`), carried into its board. Walls darken after 19:00.
+- **Motion:** one big move, the fly-in with the flaps settling left to right. Everything else is a prop doing its job. If Android's animations are off, everything snaps.
+- **Touch:** targets are at least 55 units tall. Home is top left, and Back does the same.
+- **Offline:** rooms that need the laptop say so; Study, Den and the last briefing keep working with no extra badge. The clock line says "laptop offline" or "away from home".
+- **Writing:** Android's keyboard covers all but the first board row, so new words land there, with Cancel and Save in the header.
+- **Pip talks in one bubble**, one thing at a time: listening, his reply, a short notice, the briefing. Holding him opens the microphone; a tap never does.
+- **Whole-screen moments:** a call (green 2F5D50, Decline left, Answer right) and find-my-phone. Slides turn the trackpad into two big halves.
+- **Icon:** Pip from `pip.ico`, whole pixels only, on the study's teal wall and floor. The status bar uses his white outline.
+- **Night:** black, a dim amber clock that wanders a little, five frames a second. The first touch only wakes it.
+- **Words:** plain and short. Say what is wrong and what fixes it.

@@ -1,0 +1,20 @@
+package com.deskpip.phone;
+
+import java.nio.ByteBuffer;
+
+final class Core {
+    static { System.loadLibrary("pip"); }
+    static native void listen();                 // opens the link; later calls do nothing
+    static native int next();                    // blocks: 0 stop ringing, 1 ring, 2 Claude needs you, 3 Claude finished
+    static native void hushed();
+    static native void init(int w, int h, boolean still);
+    static native int frame();                 // 1 tick, 2 open keyboard, 4 close it, 8 copy clip(), 16 read the clipboard, 32 dark (while set), 64 listen, 128 stop listening, 256 camera, 512 send the microphone, 1024 stop sending it
+    static native void touch(int kind, int id, float x, float y);   // 0 down, 1 move, 2 up, 3 cancel all
+    static native void type(int ch);            // a character; 8 backspace, 10 enter
+    static native void typed();                  // the keyboard was closed
+    static native int clip(int i);               // text to put on this phone's clipboard, by character; -1 ends
+    static native void text(int what, int ch);   // the other way: 1 clipboard, 2 heard, 3 hearing, 4 heard nothing; -1 ends
+    static native void sound(ByteBuffer b, int n);   // 16 kHz mono, 16 bit; b must be direct
+    static native void tilt(float x, float y, float z);
+    static native boolean back();              // false: nothing left to close
+}

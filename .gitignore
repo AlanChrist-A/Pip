@@ -1,0 +1,21 @@
+# Built things
+*.exe
+*.apk
+*.idsig
+target/
+__pycache__/
+# Keys and personal files: never commit these
+*.keystore
+*.jks
+*.pfx
+*.key
+*.dat
+.env*
+.dev.vars*
+settings.ini
+contacts.txt
+CLAUDE.md
+.claude/
+# Cloudflare's local files hold account details
+.wrangler/
+node_modules/
