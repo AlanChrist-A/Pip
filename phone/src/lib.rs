@@ -852,6 +852,8 @@ pub extern "C" fn Java_com_deskpip_phone_Core_next(_: *mut c_void, _: *mut c_voi
     e
 }
 #[no_mangle]
+pub extern "C" fn Java_com_deskpip_phone_Core_busy(_: *mut c_void, _: *mut c_void) -> u8 { (wire().0.lock().unwrap().online || keep::counting()) as u8 }
+#[no_mangle]
 pub extern "C" fn Java_com_deskpip_phone_Core_hushed(_: *mut c_void, _: *mut c_void) { RINGING.store(false, Relaxed) }
 
 #[no_mangle]

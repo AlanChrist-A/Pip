@@ -5,7 +5,8 @@ import java.nio.ByteBuffer;
 final class Core {
     static { System.loadLibrary("pip"); }
     static native void listen();                 // opens the link; later calls do nothing
-    static native int next();                    // blocks: 0 stop ringing, 1 ring, 2 Claude needs you, 3 Claude finished
+    static native int next();                    // blocks: 0 stop ringing, 1 ring, 2 Claude needs you, 3 Claude finished, 4 the laptop came or went
+    static native boolean busy();                // the laptop is connected or the focus timer is running
     static native void hushed();
     static native void init(int w, int h, boolean still);
     static native int frame();                 // 1 tick, 2 open keyboard, 4 close it, 8 copy clip(), 16 read the clipboard, 32 dark (while set), 64 listen, 128 stop listening, 256 camera, 512 send the microphone, 1024 stop sending it

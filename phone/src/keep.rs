@@ -36,6 +36,7 @@ pub fn mail(uids: &str) { change(|k| { k.read.extend(uids.split(',').map(String:
 pub fn flip() { change(|k| k.flip = !k.flip) }
 pub fn note(text: &str) { change(|k| if !text.trim().is_empty() { let t: String = text.trim().chars().map(|c| if c.is_control() { ' ' } else { c }).take(NOTE).collect(); k.queue("", format!("note\t{t}")) }) }
 pub fn timer() { change(|k| k.press()) }
+pub fn counting() -> bool { with(|k| k.running) }
 /// True once, when a focus session running here reaches zero.
 pub fn finished() -> bool { with(|k| { let d = k.running && k.left() <= 0.0; if d { k.running = false; k.active = false; k.left = k.full; k.save() } d }) }
 

@@ -891,7 +891,7 @@ namespace DeskPip
     sealed class AgentWatch
     {
         static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".claude\projects");
-        sealed class Seen { public DateTime At; public string Name, State; }
+        sealed class Seen { public DateTime At; public string Name, State, Id; }
         readonly Dictionary<string, Seen> cache = new Dictionary<string, Seen>();
 
         public string Read()
@@ -908,6 +908,7 @@ namespace DeskPip
                         {
                             s = Look(Tail(f.FullName));
                             s.At = f.LastWriteTimeUtc;
+                            s.Id = f.Name.Substring(0, Math.Min(8, f.Name.Length));      // two sessions can share a folder
                             cache[f.FullName] = s;
                         }
                         if (s.Name != null) found.Add(s);
@@ -922,7 +923,7 @@ namespace DeskPip
                 double min = (DateTime.UtcNow - found[i].At).TotalMinutes;
                 // An unfinished turn that stopped writing may be a long command or an approval prompt: say "quiet", not a guess.
                 string st = found[i].State == "work" && min > 2 ? "quiet" : found[i].State;
-                sb.Append("agent\t").Append(st).Append('\t').Append((int)min).Append('\t').Append(found[i].Name).Append('\n');
+                sb.Append("agent\t").Append(st).Append('\t').Append((int)min).Append('\t').Append(found[i].Name).Append('\t').Append(found[i].Id).Append('\n');
             }
             return sb.ToString();
         }

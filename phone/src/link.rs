@@ -15,7 +15,7 @@ const PAIR: &str = "/data/data/com.deskpip.phone/files/pair";
 const MAX: usize = 128 * 1024;
 
 #[derive(Clone, Default, PartialEq)]
-pub struct Agent { pub state: String, pub mins: i32, pub name: String }
+pub struct Agent { pub state: String, pub mins: i32, pub name: String, pub id: String }
 #[derive(Clone, Default, PartialEq)]
 pub struct Todo { pub id: String, pub done: bool, pub due: i64, pub text: String, pub badge: String }
 
@@ -65,7 +65,7 @@ pub fn parse(block: &[String]) -> Model {
             "time" => m.time = s(1).parse().unwrap_or(0),
             "open" => m.open = n(1),
             "todo" => m.todos.push(Todo { id: s(1), done: n(2) == 1, due: s(3).parse().unwrap_or(0), text: s(4), ..Default::default() }),
-            "agent" => m.agents.push(Agent { state: s(1), mins: n(2), name: s(3) }),
+            "agent" => m.agents.push(Agent { state: s(1), mins: n(2), name: s(3), id: s(4) }),
             _ => {}
         }
     }
@@ -80,11 +80,11 @@ fn unescape(s: &str) -> String {
     out
 }
 
-/// What just changed that is worth a buzz: 1 ring, 2 Claude needs you, 3 Claude finished.
+/// What just changed that is worth a buzz: 1 ring, 2 Claude needs you, 3 Claude finished. (4 only says the link came or went.)
 pub fn news(old: &Model, new: &Model) -> Option<i32> {
     if new.ring { return Some(1) }
     if !old.online { return None }          // reconnecting is not news
-    let turned = |s: &str| new.agents.iter().any(|a| a.state == s && a.mins < 2 && old.agents.iter().any(|b| b.name == a.name && b.state == "work"));
+    let turned = |s: &str| new.agents.iter().any(|a| a.state == s && a.mins < 2 && old.agents.iter().any(|b| b.id == a.id && b.name == a.name && b.state == "work"));
     if new.call.is_some() && new.call != old.call { return Some(2) }
     if turned("wait") { Some(2) } else if turned("done") || (new.brief_id > old.brief_id && !new.brief.is_empty()) { Some(3) } else { None }
 }
@@ -152,11 +152,11 @@ pub fn start(model: Arc<Mutex<Model>>, out: Receiver<String>, events: Sender<i32
                 if let Some(s) = next.take().or_else(home) {
                     if let Some(p) = pair {
                         if let Err(e) = by_wifi(s, p, &model, &out, &events) { log(&e.to_string()) }
-                        if lost(&model) { (alone, wait) = (Instant::now(), 10); }
+                        if lost(&model) { (alone, wait) = (Instant::now(), 10); let _ = events.send(4); }
                     }
                 } else if let (Some(p), Some(r), true) = (pair, away::address(), alone.elapsed().as_secs() >= wait) {
                     match away::visit(&r, p, &model, &out, &events, &home) { Ok(s) => next = s, Err(e) => log(&format!("relay: {e}")) }
-                    wait = if lost(&model) { 5 } else { (wait * 2).min(120) };
+                    wait = if lost(&model) { let _ = events.send(4); 5 } else { (wait * 2).min(120) };
                     alone = Instant::now();
                 }
                 while out.try_recv().is_ok() {}         // nothing typed offline is replayed later
@@ -199,6 +199,7 @@ pub fn session<R: Road>(s: R, (token, cert): (String, Vec<u8>), model: &Mutex<Mo
     let mut tls = StreamOwned::new(c, s);
     tls.write_all(format!("{token}\n").as_bytes())?;
     tls.flush()?;
+    let _ = events.send(4);
     let (mut buf, mut block, mut chunk) = (Vec::new(), Vec::new(), [0u8; 4096]);
     keep::reconnect();
     let (mut scans, mut home) = (crate::scan::Scans::default(), false);
@@ -266,6 +267,9 @@ mod tests {
         let (work, wait, done) = (m(&["agent\twork\t0\tA"]), m(&["agent\twait\t0\tA"]), m(&["agent\tdone\t0\tA"]));
         assert_eq!((news(&work, &wait), news(&wait, &wait), news(&work, &done), news(&Model::default(), &done)), (Some(2), None, Some(3), None));
         assert_eq!(news(&done, &m(&["ring"])), Some(1));
+        // two sessions in one folder: one at work, one just finished, is not news every second
+        let two = m(&["agent\twork\t0\tA\t1", "agent\tdone\t0\tA\t2"]);
+        assert_eq!((news(&two, &two), news(&two, &m(&["agent\tdone\t0\tA\t1", "agent\tdone\t0\tA\t2"]))), (None, Some(3)));
     }
     #[test]
     fn hex() { assert_eq!((unhex("00ff"), unhex("0"), unhex("zz"), unhex("é1")), (Some(vec![0, 255]), None, None, None)); }

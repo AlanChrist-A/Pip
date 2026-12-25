@@ -3,8 +3,10 @@ package com.deskpip.phone;
 import android.app.Notification;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.media.RingtoneManager;
@@ -18,6 +20,13 @@ import android.os.Vibrator;
 public final class Ears extends Service {
     private final Handler ui = new Handler();
     private final Runnable quiet = new Runnable() { @Override public void run() { hush(); } };
+    // On battery with nobody to talk to, the phone may sleep. Awake all night it lost 9% an hour.
+    private final Runnable settle = new Runnable() { @Override public void run() {
+        Intent b = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        boolean up = b == null || b.getIntExtra("plugged", 1) != 0 || Core.busy();
+        if (!up && cpu.isHeld()) { cpu.release(); wifi.release(); }
+    } };
+    private final BroadcastReceiver power = new BroadcastReceiver() { @Override public void onReceive(Context c, Intent i) { soon(); } };
     private MediaPlayer bell;
     private int volume;
     private WifiManager.WifiLock wifi;
@@ -29,10 +38,13 @@ public final class Ears extends Service {
                 .setContentTitle("Pip is listening for your laptop").setPriority(Notification.PRIORITY_MIN)
                 .setContentIntent(PendingIntent.getActivity(this, 0, open, 0)).build());
         wifi = ((WifiManager) getSystemService(WIFI_SERVICE)).createWifiLock(WifiManager.WIFI_MODE_FULL, "pip");
-        wifi.acquire();
         cpu = ((PowerManager) getSystemService(POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "pip");
-        cpu.acquire();
         Core.listen();
+        IntentFilter f = new IntentFilter(Intent.ACTION_POWER_CONNECTED);
+        f.addAction(Intent.ACTION_POWER_DISCONNECTED);
+        f.addAction(Intent.ACTION_SCREEN_OFF);
+        registerReceiver(power, f);
+        soon();
         Thread t = new Thread("events") {
             @Override public void run() {
                 while (true) {
@@ -45,7 +57,16 @@ public final class Ears extends Service {
         t.start();
     }
 
+    // Awake at once on any change; asleep again after a minute without a reason, so a short drop can reconnect.
+    private void soon() {
+        ui.removeCallbacks(settle);
+        if (!cpu.isHeld()) { cpu.acquire(); wifi.acquire(); }
+        ui.postDelayed(settle, 60000);
+    }
+
     private void event(int e) {
+        soon();
+        if (e == 4) return;
         Vibrator v = (Vibrator) getSystemService(VIBRATOR_SERVICE);
         if (e == 0) hush();
         else if (e == 1) ring(v);
@@ -85,5 +106,5 @@ public final class Ears extends Service {
 
     @Override public int onStartCommand(Intent i, int flags, int id) { return START_STICKY; }
     @Override public IBinder onBind(Intent i) { return null; }
-    @Override public void onDestroy() { hush(); wifi.release(); cpu.release(); super.onDestroy(); }
+    @Override public void onDestroy() { hush(); unregisterReceiver(power); ui.removeCallbacks(settle); if (wifi.isHeld()) wifi.release(); if (cpu.isHeld()) cpu.release(); super.onDestroy(); }
 }

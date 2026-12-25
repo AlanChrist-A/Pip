@@ -1,9 +1,12 @@
 package com.deskpip.phone;
 
 import android.app.Activity;
+import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
@@ -40,10 +43,14 @@ public final class Main extends Activity implements GLSurfaceView.Renderer, Sens
     private SpeechRecognizer mic;
     private boolean dim;
     private Voice voice;
+    // Always on while charging; on battery the phone's own screen timeout applies.
+    private final BroadcastReceiver power = new BroadcastReceiver() { @Override public void onReceive(Context c, Intent i) {
+        if (i.getIntExtra("plugged", 1) != 0) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    } };
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         startService(new Intent(this, Ears.class));
         rung(getIntent());
         still = Settings.Global.getFloat(getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f;
@@ -102,11 +109,13 @@ public final class Main extends Activity implements GLSurfaceView.Renderer, Sens
     @Override protected void onResume() {
         super.onResume();
         view.onResume();
+        registerReceiver(power, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         sensors.registerListener(this, sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER), SensorManager.SENSOR_DELAY_FASTEST);
         wifi.acquire();        // no Wi-Fi naps while Pip is on screen
     }
 
     @Override protected void onPause() {
+        unregisterReceiver(power);
         sensors.unregisterListener(this);
         wifi.release();
         keyboard(false);

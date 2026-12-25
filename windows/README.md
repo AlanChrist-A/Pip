@@ -42,6 +42,7 @@ An old Android phone becomes Pip's house, a second screen beside your laptop.
 - **Calls:** a call that Pip announces on the laptop also fills the phone, with Answer and Decline.
 - **Face down** starts the focus timer, and picking the phone up pauses it. Turn it off in the Den. After two idle minutes between 23:00 and 06:00 the phone becomes a dim clock.
 - A running focus timer carries on if the phone restarts. Pip also starts by himself after a restart, but vivo's phone manager blocks that until you allow Pip to autostart there; otherwise open the app once.
+- **Battery:** while charging, the screen stays on and Pip always listens. On battery the screen follows the phone's own timeout, and the phone sleeps a minute after the laptop goes away. Alerts can then arrive late, so open Pip if you need him at once.
 - Talking, clipboard, scans, slides, coding mode and answering calls work only on your home Wi-Fi.
 
 ## New in v5.1: Pip learns you (with Obsidian)
