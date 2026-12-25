@@ -191,6 +191,15 @@ btnMode = new Button
             input.Focus();
         }
 
+        // For words from the phone: visible, but the keyboard stays with whatever the user is typing in.
+        public void ShowQuiet()
+        {
+            level = -1;
+            input.ReadOnly = false;
+            ClearBody();
+            Present(false);
+        }
+
         public void SetCommandText(string t) { input.Text = t; }
 
         // Returns the current text-box content -- used by Wispr auto-submit.
@@ -223,7 +232,7 @@ btnMode = new Button
             Layout_();
         }
 
-        public string Body { get { return Visible && body.Visible ? body.Text : ""; } }
+        public string Body { get { return body.Text; } }        // also after closing: the phone may still be reading
 
         public void ShowReply(string text)
         {

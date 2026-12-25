@@ -275,6 +275,37 @@ namespace DeskPip
             return na == 0 || nb == 0 ? 0 : dot / Math.Sqrt(na * nb);
         }
 
+        // The notes added or changed "today", "yesterday" or "this week". Pip's own files don't count.
+        public static string Changed(Settings c, string when, DateTime now, out string topFile)
+        {
+            topFile = null;
+            string root = Vault.Root(c);
+            if (root == null) return "I can't find your Obsidian notes. Set the folder in Settings.";
+            DateTime from = when == "yesterday" ? now.Date.AddDays(-1) : when == "this week" ? now.Date.AddDays(-6) : now.Date;
+            DateTime to = when == "yesterday" ? now.Date : DateTime.MaxValue;
+            string own = Path.Combine(root, "Pip") + "\\";
+            var added = new List<FileInfo>(); var edited = new List<FileInfo>();
+            foreach (string f in Files(root))
+            {
+                if (f.StartsWith(own, StringComparison.OrdinalIgnoreCase)) continue;
+                var i = new FileInfo(f);
+                if (i.CreationTime >= from && i.CreationTime < to) added.Add(i);
+                else if (i.LastWriteTime >= from && i.LastWriteTime < to) edited.Add(i);
+            }
+            if (added.Count + edited.Count == 0) return "No notes added or changed " + when + ".";
+            var sb = new StringBuilder();
+            foreach (var l in new[] { added, edited })
+            {
+                if (l.Count == 0) continue;
+                l.Sort((a, b) => b.LastWriteTime.CompareTo(a.LastWriteTime));
+                if (topFile == null) topFile = l[0].FullName;
+                sb.Append(sb.Length > 0 ? "\n" : "").Append(l == added ? "Added " : "Changed ").Append(when).Append(" (").Append(l.Count).Append("): ");
+                for (int k = 0; k < l.Count && k < 8; k++) sb.Append(k > 0 ? ", " : "").Append(Path.GetFileNameWithoutExtension(l[k].Name));
+                sb.Append(l.Count > 8 ? " and " + (l.Count - 8) + " more." : ".");
+            }
+            return sb.ToString();
+        }
+
         // Answers from your notes with the local model; returns (answer, best note path). Never throws.
         public static string Answer(Settings c, string question, out string topFile, out string mode)
         {

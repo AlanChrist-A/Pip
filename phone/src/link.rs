@@ -3,7 +3,7 @@
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, Error, SignatureScheme, StreamOwned};
-use crate::{away, keep};
+use crate::{away, keep, sound};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::sync::mpsc::{Receiver, Sender};
@@ -29,9 +29,14 @@ pub struct Model {
     pub music: Option<(bool, String)>,
     pub brief_id: i32, pub brief: Vec<(char, String, String)>, pub read: Vec<String>, pub fresh: bool,
     pub now: i64, pub boot: String, pub did: Vec<String>, pub listed: bool, pub known: bool, pub flip: bool, pub wispr: bool, pub mic: bool,
-    pub reply: String, pub clip: Option<(String, Option<String>)>, pub call: Option<(String, String)>, pub got: Vec<String>, pub waiting: usize,
+    pub reply: String, pub thinking: bool, pub turn: i32,     // Pip's answer, whether more is coming, and to which question
+    pub clip: Option<(String, Option<String>)>, pub call: Option<(String, String)>, pub got: Vec<String>, pub waiting: usize,
     pub post: Option<([i32; 4], String)>, pub ring: bool,
     pub open: i32, pub todos: Vec<Todo>, pub agents: Vec<Agent>,
+    pub jobs: Vec<(String, String, i32, String)>,           // name, what it does, tone, time or port
+    pub sounds: Vec<(String, String, bool)>, pub earmic: bool, pub eartrouble: i32,     // number, app or tab, plays here
+    pub earclick: (i32, String),                             // a tab that needs a click on the laptop first; counts up
+    pub said: (i32, i32),                                    // the last voice message: its number, and 1 sent, 0 failed, 2 nothing heard
 }
 
 pub fn parse(block: &[String]) -> Model {
@@ -56,7 +61,7 @@ pub fn parse(block: &[String]) -> Model {
             "ring" => m.ring = true,
             "wispr" => m.wispr = true,
             "mic" => m.mic = true,
-            "reply" => m.reply = s(1),
+            "reply" => { m.reply = s(1); m.thinking = n(2) == 1; m.turn = n(3) }
             "clip" => m.clip = Some((s(1), (s(2) == "1").then(|| unescape(&s(3))))),
             "call" => m.call = Some((s(1), s(2))),
             "got" => m.got.push(s(1)),
@@ -66,6 +71,12 @@ pub fn parse(block: &[String]) -> Model {
             "open" => m.open = n(1),
             "todo" => m.todos.push(Todo { id: s(1), done: n(2) == 1, due: s(3).parse().unwrap_or(0), text: s(4), ..Default::default() }),
             "agent" => m.agents.push(Agent { state: s(1), mins: n(2), name: s(3), id: s(4) }),
+            "job" => m.jobs.push((s(1), s(2), n(3), s(4))),
+            "sound" => m.sounds.push((s(1), s(2), n(3) == 1)),
+            "earmic" => m.earmic = true,
+            "eartrouble" => m.eartrouble = n(1),
+            "earclick" => m.earclick = (n(1), s(2)),
+            "said" => m.said = (n(1), n(2)),
             _ => {}
         }
     }
@@ -200,7 +211,7 @@ pub fn session<R: Road>(s: R, (token, cert): (String, Vec<u8>), model: &Mutex<Mo
     tls.write_all(format!("{token}\n").as_bytes())?;
     tls.flush()?;
     let _ = events.send(4);
-    let (mut buf, mut block, mut chunk) = (Vec::new(), Vec::new(), [0u8; 4096]);
+    let (mut buf, mut block, mut chunk) = (Vec::new(), Vec::new(), [0u8; 16384]);
     keep::reconnect();
     let (mut scans, mut home) = (crate::scan::Scans::default(), false);
     let (mut heard, mut said) = (Instant::now(), Instant::now());
@@ -226,6 +237,7 @@ pub fn session<R: Road>(s: R, (token, cert): (String, Vec<u8>), model: &Mutex<Mo
                     buf.drain(..=i);
                     match line.as_str() {
                         "begin" => block.clear(),
+                        l if l.starts_with("aud\t") => if sound::push(&l[4..]) { let _ = events.send(5); },
                         "end" => {
                             let new = parse(&block);
                             if let Some((host, key)) = &new.relay { away::remember(host, key, new.time); }
@@ -234,7 +246,9 @@ pub fn session<R: Road>(s: R, (token, cert): (String, Vec<u8>), model: &Mutex<Mo
                             for g in &new.got { scans.got(g) }
                             let mut m = model.lock().unwrap();
                             if let Some(e) = news(&m, &new) { let _ = events.send(e); }
+                            let lent = m.earmic != new.earmic;
                             *m = new;
+                            if lent { let _ = events.send(6); }
                         }
                         _ => block.push(line),
                     }

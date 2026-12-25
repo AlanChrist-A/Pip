@@ -46,8 +46,13 @@ namespace DeskPip
         readonly PhoneInput input = new PhoneInput();
         readonly AgentWatch agents = new AgentWatch();
         readonly PhoneMic mic;
+        readonly PhoneSound sound;
+        readonly Activity activity = new Activity();
+        readonly object pen = new object();     // one writer at a time: the state each second, and sound in between
+        SslStream home;
+        long shopAt, denAt;                     // when the phone last showed the Workshop or the sound board
 
-        public PhoneLink(App app, Action<Action> ui) { this.app = app; this.ui = ui; mic = new PhoneMic(ui, delegate { return app.Assistant; }); }
+        public PhoneLink(App app, Action<Action> ui) { this.app = app; this.ui = ui; mic = new PhoneMic(ui, delegate { return app.Assistant; }); sound = new PhoneSound(SendHome, delegate (string s) { ui(delegate { app.Say(s, 9000); }); }); }
         public bool Ring() { ring = Connected || ConnectedAway; return ring; }
 
         // The only things the phone can ask Pip to run, whatever it sends.
@@ -69,6 +74,7 @@ namespace DeskPip
         public void Start()
         {
             PhoneMic.PutBack();
+            ThreadPool.QueueUserWorkItem(delegate { sound.Recover(); sound.Open(delegate { return Near && !locked; }); });
             LoadPairing();
             SystemEvents.SessionSwitch += OnSession;
             new Thread(Loop) { IsBackground = true, Name = "PhoneLink" }.Start();
@@ -83,6 +89,7 @@ namespace DeskPip
             Drop();
             input.Dispose();
             mic.Dispose();
+            sound.Dispose();
         }
 
         void OnSession(object s, SessionSwitchEventArgs e)
@@ -409,6 +416,31 @@ namespace DeskPip
             }
         }
 
+        // Sound goes out as it is recorded, only over the home Wi-Fi.
+        void SendHome(string line)
+        {
+            byte[] b = Encoding.ASCII.GetBytes(line);
+            lock (pen)
+            {
+                if (home == null) return;
+                try { home.Write(b, 0, b.Length); } catch (IOException) { home = null; } catch (ObjectDisposedException) { home = null; } catch (InvalidOperationException) { home = null; }
+            }
+        }
+
+        static bool Lately(ref long at) { long t = Interlocked.Read(ref at); return t != 0 && DateTime.UtcNow.Ticks - t < TimeSpan.TicksPerSecond * 8; }
+
+        bool Near { get { lock (pen) return home != null; } }
+
+        // The phone went away: its sound comes back here after 10 s, unless it returns first.
+        void Gone(SslStream was)
+        {
+            lock (pen) { if (home != was) return; home = null; }
+            sound.Lend(false);
+            Thread.Sleep(10000);
+            lock (pen) if (home != null) return;
+            sound.Give();
+        }
+
         // ------------------------------------------------------------- state, laptop to phone
         void Push(SslStream tls, bool remote, ManualResetEvent over, Action close)
         {
@@ -418,19 +450,21 @@ namespace DeskPip
                 {
                     if (remote && !app.Cfg.PhoneAway) break;
                     string crew = agents.Read();
+                    if (!remote) crew += sound.Report(!locked && Lately(ref denAt)) + (!locked && Lately(ref shopAt) ? activity.Read() : "") + mic.Said;
                     string state = null;
                     using (var ready = new ManualResetEvent(false))
                     {
                         ui(delegate { try { state = Snapshot(); } catch { } try { ready.Set(); } catch (ObjectDisposedException) { } });
                         ready.WaitOne(3000);
                     }
-                    byte[] b = Encoding.UTF8.GetBytes("begin\n" + (remote ? "away\n" : "relay\t" + (app.Cfg.PhoneAway && relayHost != null ? relayHost + "\t" + relayKey : "\t") + "\ntime\t" + (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds + "\n") + state + crew + (remote || locked ? "" : (mic.Ready(app.Cfg) ? "wispr\n" : "") + (mic.On ? "mic\n" : "")) + (ring ? "ring\n" : "") + "end\n");
+                    byte[] b = Encoding.UTF8.GetBytes("begin\n" + (remote ? "away\n" : "relay\t" + (app.Cfg.PhoneAway && relayHost != null ? relayHost + "\t" + relayKey : "\t") + "\ntime\t" + (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds + "\n") + state + crew + (remote || locked ? "" : (!sound.MicOn && mic.Ready(app.Cfg) ? "wispr\n" : "") + (mic.On ? "mic\n" : "")) + (ring ? "ring\n" : "") + "end\n");
                     ring = false;
-                    tls.Write(b, 0, b.Length);
+                    lock (pen) { tls.Write(b, 0, b.Length); if (!remote) home = tls; }
                     if (over.WaitOne(remote ? 3000 : 1000)) return;
                 }
             }
             catch { }
+            finally { if (!remote) ThreadPool.QueueUserWorkItem(delegate { Gone(tls); }); }
             close();
         }
 
@@ -446,6 +480,7 @@ namespace DeskPip
         readonly PhoneScan scans = new PhoneScan();
         string gotScan, clipOut;
         DateTime askedAt;
+        string lastTold = "";
 
         // The laptop's clipboard, only when the phone asks. What a password manager marked private stays here.
         void CopyOut()
@@ -525,7 +560,13 @@ namespace DeskPip
             if (gotScan != null) { sb.Append("got\t").Append(gotScan).Append('\n'); gotScan = null; }
             if (locked) return sb.ToString();
             if (clipOut != null) { sb.Append(clipOut); clipOut = null; }
-            if ((DateTime.Now - askedAt).TotalSeconds < 60 && app.Assistant != null) sb.Append("reply\t").Append(Clean(app.Assistant.Shown, 1500)).Append('\n');
+            if (mic.On) askedAt = DateTime.Now;
+            if ((DateTime.Now - askedAt).TotalSeconds < 90 && app.Assistant != null)
+            {
+                string told = Clean(app.Assistant.Shown, 1500); bool on = app.Assistant.PhoneBusy;
+                if (on || told != lastTold) { askedAt = DateTime.Now; lastTold = told; }      // a slow answer still gets there
+                sb.Append("reply\t").Append(told).Append('\t').Append(on ? 1 : 0).Append('\t').Append(app.Assistant.PhoneTurn).Append('\n');
+            }
             if (app.Brief != null && app.Brief.Calling != null) sb.Append("call\t").Append(app.Brief.Calling).Append('\n');
             var tr = Media.Now();
             if (tr != null) sb.Append("music\t").Append(tr.Paused ? 0 : 1).Append('\t').Append(Clean(tr.Title, 80)).Append('\n');
@@ -545,21 +586,27 @@ namespace DeskPip
                 case "button": if (a.Length == 3 && Int(a[1], 1, out x) && Int(a[2], 1, out y)) input.Button(x == 1, y == 1); break;
                 case "text": if (a.Length == 2) PhoneInput.Type(a[1]); break;
                 case "key": if (a.Length == 2) PhoneInput.Press(a[1]); break;
-                case "wheel": if (a.Length == 5 && Int(a[1], 100, out x) && Int(a[2], 1, out y) && Int(a[3], 1, out z)) input.Drive(x, y == 1, z == 1, a[4] == "1"); break;
+                case "wheel": if (a.Length == 6 && Int(a[1], 100, out x) && Int(a[2], 1, out y) && Int(a[3], 1, out z)) input.Drive(x, y == 1, z == 1, a[4] == "1", a[5] == "1"); break;
+                case "look": if (a.Length == 2) { if (a[1] == "shop") Interlocked.Exchange(ref shopAt, DateTime.UtcNow.Ticks); else if (a[1] == "den") Interlocked.Exchange(ref denAt, DateTime.UtcNow.Ticks); } break;
+                case "ear":     // with an app's number: play it on the phone; alone: play it here again
+                    uint pid = 0;
+                    if (a.Length == 1 || a.Length == 2 && uint.TryParse(a[1], NumberStyles.None, CultureInfo.InvariantCulture, out pid)) ThreadPool.QueueUserWorkItem(delegate { if (pid == 0) sound.Give(); else sound.Take(pid); });
+                    break;
+                case "earmic": if (a.Length == 2 && !mic.On) ThreadPool.QueueUserWorkItem(delegate { sound.Lend(a[1] == "1"); }); break;
                 case "run":
                     string say = a.Length == 2 ? Phrase(a[1]) : null;
                     if (say != null) ui(delegate { if (app.Assistant != null) app.Assistant.Run(say); });
                     break;
                 case "say":     // spoken to the phone; the same as typing it to Pip
-                    if (a.Length != 2 || a[1].Length > 500) break;
-                    ui(delegate { if (app.Assistant != null) { askedAt = DateTime.Now; app.Assistant.Run(Clean(a[1], 500)); } });
+                    if (a.Length != 2 || a[1].Length > 1000) break;
+                    ui(delegate { if (app.Assistant != null) { askedAt = DateTime.Now; app.Assistant.FromPhone(Clean(a[1], 1000)); mic.Tell(1); } else mic.Tell(0); });
                     break;
                 case "mic":     // 1 for Pip, 2 for the cursor, 0 done, -1 never mind
                     if (a.Length != 2 || !Int(a[1], 2, out x)) break;
                     if (x < 1) mic.Stop(x < 0);
                     else ui(delegate { if (x == 1) askedAt = DateTime.Now.AddSeconds(30); mic.Start(x == 2); });
                     break;
-                case "pcm": if (a.Length == 2) mic.Push(a[1]); break;
+                case "pcm": if (a.Length == 2) { if (sound.MicOn) sound.Hear(a[1]); else mic.Push(a[1]); } break;
                 case "clip": ui(delegate { if (a.Length == 1) CopyOut(); else if (a[1].Length > 0) { try { Clipboard.SetText(Unescape(a[1])); app.Say("Copied from your phone.", 3000); } catch (ExternalException) { } } }); break;
                 case "call": if (a.Length == 2) ui(delegate { if (app.Brief != null) app.Brief.CallFromPhone(a[1] == "1"); }); break;
                 case "scan": scans.Begin(a); break;
@@ -600,7 +647,7 @@ namespace DeskPip
         readonly object gate = new object();
         readonly HashSet<byte> held = new HashSet<byte>();
         readonly Timer timer;
-        bool leftDown, rightDown, gas, brake, wasd;
+        bool leftDown, rightDown, gas, brake, hand, wasd;
         int steer, lastDrive;
         bool driving, turning;
         readonly Stopwatch turn = new Stopwatch();
@@ -623,13 +670,13 @@ namespace DeskPip
         [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
         [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint ms);
 
-        public void Drive(int s, bool g, bool b, bool useWasd)
+        public void Drive(int s, bool g, bool b, bool useWasd, bool h)
         {
             lock (gate)
             {
                 if (useWasd != wasd) { ReleaseKeys(); wasd = useWasd; }
                 bool flip = s < 0 != steer < 0;
-                steer = s; gas = g; brake = b; lastDrive = Environment.TickCount;
+                steer = s; gas = g; brake = b; hand = h; lastDrive = Environment.TickCount;
                 bool now = Math.Abs(s) >= DeadZone;
                 if (now && (!turning || flip)) { turn.Reset(); turn.Start(); }      // a new turn presses its key at once
                 turning = now;
@@ -676,6 +723,7 @@ namespace DeskPip
             Key(wasd ? (byte)'D' : Right, on && steer > 0);
             Key(wasd ? (byte)'W' : Up, gas);
             Key(wasd ? (byte)'S' : Down, brake);
+            Key(0x20, hand);
         }
 
         // ---------------- the phone's keyboard. What is typed is never logged.
@@ -916,6 +964,7 @@ namespace DeskPip
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
+            Codex(found);
             found.Sort(delegate (Seen a, Seen b) { return b.At.CompareTo(a.At); });
             var sb = new StringBuilder();
             for (int i = 0; i < found.Count && i < 6; i++)
@@ -926,6 +975,59 @@ namespace DeskPip
                 sb.Append("agent\t").Append(st).Append('\t').Append((int)min).Append('\t').Append(found[i].Name).Append('\t').Append(found[i].Id).Append('\n');
             }
             return sb.ToString();
+        }
+
+        // OpenAI's Codex keeps its sessions in a folder per day.
+        void Codex(List<Seen> found)
+        {
+            try
+            {
+                for (int back = 0; back < 2; back++)
+                {
+                    var day = new DirectoryInfo(Path.Combine(CodexRoot, DateTime.Now.AddDays(-back).ToString(@"yyyy\\MM\\dd", CultureInfo.InvariantCulture)));
+                    if (!day.Exists) continue;
+                    foreach (var f in day.GetFiles("*.jsonl"))
+                    {
+                        if ((DateTime.UtcNow - f.LastWriteTimeUtc).TotalHours > 12) continue;
+                        Seen s;
+                        if (!cache.TryGetValue(f.FullName, out s) || s.At != f.LastWriteTimeUtc)
+                        {
+                            s = LookCodex(Tail(f.FullName));
+                            s.At = f.LastWriteTimeUtc;
+                            s.Id = "x" + f.Name.GetHashCode().ToString("x8");
+                            cache[f.FullName] = s;
+                        }
+                        found.Add(s);
+                    }
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        static readonly string CodexRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".codex\sessions");
+
+        public static string CodexState(string tail) { var s = LookCodex(tail); return s.State + " " + s.Name; }
+        static Seen LookCodex(string tail)
+        {
+            var s = new Seen { Name = "Codex" };
+            string[] lines = tail.Split('\n');
+            for (int i = lines.Length - 1; i >= 0; i--)
+            {
+                if (s.State == null)
+                {
+                    if (lines[i].Contains("\"type\":\"task_complete\"") || lines[i].Contains("\"type\":\"turn_aborted\"")) s.State = "done";
+                    else if (lines[i].Contains("\"type\":\"task_started\"")) s.State = "work";
+                }
+                if (!lines[i].Contains("\"turn_context\"")) continue;
+                Dictionary<string, object> d;
+                try { d = Json.Parse(lines[i]) as Dictionary<string, object>; } catch { continue; }
+                string cwd = Json.Get(Json.Get(d, "payload") as Dictionary<string, object>, "cwd") as string;
+                if (string.IsNullOrEmpty(cwd)) continue;
+                s.Name = PhoneLink.Clean("Codex " + Path.GetFileName(cwd.TrimEnd('\\', '/')), 40);
+                break;
+            }
+            if (s.State == null) s.State = "work";
+            return s;
         }
 
         static string Tail(string path)

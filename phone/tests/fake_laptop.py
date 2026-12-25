@@ -1,6 +1,6 @@
 """A pretend laptop with made-up data. Pairs the phone to itself, checks the link refuses strangers,
 then plays scenes and prints every command the phone sends. Nothing on this computer is controlled.
-Usage: python -I tests/fake_laptop.py <phone ip> <folder for screenshots> [controls|ring|buttons|lag|new|offline|extras]   (controls: skip the boards; ring: only post room and find-vivo, which is LOUD)
+Usage: python -I tests/fake_laptop.py <phone ip> <folder for screenshots> [controls|ring|buttons|lag|new|offline|extras|answers|still|hands]   (controls: skip the boards; ring: only the inbox and find-vivo, which is LOUD)
 Pair the real laptop again afterwards."""
 import atexit, os, secrets, socket, ssl, subprocess, sys, threading, time
 IP, OUT = sys.argv[1], sys.argv[2]
@@ -25,8 +25,8 @@ KEEP = "cd /data/data/com.deskpip.phone/files; "
 def own(cmd):
     adb('shell', 'am force-stop com.deskpip.phone'); adb('shell', f"run-as com.deskpip.phone sh -c '{KEEP}{cmd}'")
 own('[ -f keep.real ] || { [ -f keep ] && cat keep > keep.real; }; rm -f keep')
-atexit.register(lambda: (own('rm -f keep; [ -f keep.real ] && cat keep.real > keep && rm keep.real'), adb('shell', 'am start -n com.deskpip.phone/.Main')))
-adb('shell', 'am start -n com.deskpip.phone/.Main'); time.sleep(2)
+atexit.register(lambda: (own('rm -f keep; [ -f keep.real ] && cat keep.real > keep && rm keep.real'), adb('shell', 'am start -n com.deskpip.phone/.Main --ez ring true')))
+adb('shell', 'am start -n com.deskpip.phone/.Main --ez ring true'); time.sleep(2)
 good, der = cert('good'); bad, _ = cert('bad'); token = secrets.token_hex(32)
 f = os.path.join(OUT, 'pair'); open(f, 'w', newline='').write(token + '\n' + der.hex() + '\n')
 adb('push', f, '/data/local/tmp/pipfake'); adb('shell', 'chmod 644 /data/local/tmp/pipfake')
@@ -42,13 +42,14 @@ s = dial(good); got = b''
 while b'\n' not in got: got += s.recv(200)
 assert got.split(b'\n')[0].decode() == token; print('ok   paired laptop accepted,', s.version(), s.cipher()[0])
 
-state, log = '', []
+state, log, pen = '', [], threading.Lock()      # one writer at a time, or the encrypted stream breaks
 def scene(clock='14:20', hour=14, cpu=34, mem=61, bat=72, plug=0, lock=0, focus='25:00\t0\t0', extra=''):
     global state
     state = f'begin\nclock\t{clock}\tThu 24 Dec\t{hour}\nsys\t{cpu}\t{mem}\t{bat}\t{plug}\t{lock}\nfocus\t{focus}\n{extra}end\n'
 def push():
     while True:
-        try: s.sendall(state.encode())
+        try:
+            with pen: s.sendall(state.encode())
         except OSError: return
         time.sleep(.5)
 def pull():
@@ -86,7 +87,7 @@ def fps(n):
     if d: print(f'{n:<11} {1000 * len(d) / sum(d):.0f} fps, slowest 5% {d[int(len(d) * .95)]:.0f} ms')
 def said(): r = [l for _, l in log]; log.clear(); return r
 
-adb('shell', 'input keyevent 224'); adb('shell', 'am start -n com.deskpip.phone/.Main')
+adb('shell', 'input keyevent 224'); adb('shell', 'am start -n com.deskpip.phone/.Main --ez ring true')
 time.sleep(6); front(); shot('1-building')
 if sys.argv[3:] == ['offline']:
     row = lambda i: 111 + 55 * i
@@ -122,6 +123,42 @@ if sys.argv[3:] == ['extras']:
     got = b''.join(base64.b64decode(l[5:]) for l in L if l.startswith('part\t'))
     print('scan       ', [l for l in L if not l.startswith('part')], 'whole:', hashlib.sha256(got).digest() == hashlib.sha256(blob).digest(), f'{time.time() - t:.1f} s')
     scene(extra=TODOS + 'got\t7\n'); time.sleep(1.2); shot('50-got'); print('still kept ', adb('shell', "run-as com.deskpip.phone ls files").decode().split()); sys.exit()
+if sys.argv[3:] == ['answers']:
+    # A slow answer from Pip, and browser tabs as sounds. Talking opens the phone's microphone; its sound is dropped here.
+    W = TODOS + 'wispr\n'
+    def ask(turn): tap(796, 40); time.sleep(.6); scene(extra=W + f'mic\nsaid\t{turn - 1}\t1\n'); time.sleep(1); tap(600, 420); time.sleep(.4); scene(extra=W + f'said\t{turn}\t1\nreply\t\t1\t{turn}\n')
+    scene(extra=W); time.sleep(1.2); ask(1); time.sleep(1.5); shot('70-thinking'); time.sleep(26); scene(extra=W + 'said\t1\t1\nreply\tAdded today (2): Physics lab, Ideas for March.\t0\t1\n'); time.sleep(1.5); shot('71-answer'); tap(400, 240); time.sleep(.6)
+    ask(2); scene(extra=W + 'said\t2\t1\nreply\t\t0\t2\n'); time.sleep(1.5); shot('72-done'); tap(400, 240); time.sleep(.6)
+    N = W + ''.join(f'sound\t{2147483648 + i}\t{n}\t0\n' for i, n in [(612569656, 'Spotify'), (612569657, 'Google Meet'), (612569658, 'YouTube')])
+    scene(extra=N); time.sleep(1); tap(440, 350); time.sleep(2.5); tap(600, 221); time.sleep(2.5); shot('73-tabs'); said(); tap(600, 111); time.sleep(.5); print('bring here ', [l for l in said() if l.startswith('ear')])
+    scene(extra=N + 'earclick\t1\tSpotify\n'); time.sleep(1.5); shot('74-click'); home(); sys.exit()
+if sys.argv[3:] == ['still']:       # the air mouse, with the phone lying still
+    scene(extra=TODOS); time.sleep(1)
+    tap(700, 350); time.sleep(1.2); tap(366, 44); time.sleep(1.5); said(); time.sleep(7); print('compass    ', [l.strip()[-70:] for l in adb('shell', 'dumpsys sensorservice').decode(errors='replace').splitlines() if 'yas533-mag' in l][:1]); time.sleep(3); L = [l.split('\t') for l in said() if l.startswith('move')]
+    print('lying still for 10 s:', len(L), 'moves, ends', (sum(int(l[1]) for l in L), sum(int(l[2]) for l in L)), 'pixels away'); shot('75-air'); sys.exit()
+if sys.argv[3:] == ['hands']:
+    # Voice, sound, air mouse, garage, workshop. Talking opens the phone's microphone; its sound is only counted here.
+    X = AG.replace('wait', 'work') + 'job\tChatGPT\tANSWERING\t1\tnow\njob\tNode\tSERVING\t2\t:5173\n'
+    scene(extra=X); time.sleep(1); said(); tap(140, 190); time.sleep(3); shot('60-workshop'); print('look       ', set(said())); home()
+    W = X + 'wispr\n'; scene(extra=W); time.sleep(1.2); said(); tap(796, 40); time.sleep(.6); L = said(); print('talk       ', [l for l in L if not l.startswith('pcm')])
+    scene(extra=W + 'mic\n'); time.sleep(6); shot('61-listening'); L = said(); print('still on after 6 s of silence:', 'mic\t0' not in L, 'pcm lines', sum(l.startswith('pcm') for l in L))
+    tap(600, 420); time.sleep(.7); print('send       ', [l for l in said() if not l.startswith('pcm')]); scene(extra=W); time.sleep(.8); shot('62-sending')
+    scene(extra=W + 'said\t1\t1\nreply\tOpening Notion.\n'); time.sleep(1.3); shot('63-sent'); tap(400, 240); time.sleep(.6); said()
+    tap(796, 40); time.sleep(.6); scene(extra=W + 'mic\nsaid\t1\t1\n'); time.sleep(1); said(); tap(140, 420); time.sleep(.6); print('throw away ', [l for l in said() if not l.startswith('pcm')]); scene(extra=W + 'said\t1\t1\n'); time.sleep(.8)
+    tap(796, 40); time.sleep(.5); scene(extra=W + 'mic\nsaid\t1\t1\n'); time.sleep(.8); tap(600, 420); time.sleep(.5); scene(extra=W + 'said\t2\t0\n'); time.sleep(1.2); shot('64-failed'); tap(400, 240); time.sleep(.6); said()
+    import base64
+    N = 'sound\t11\tMusic Player\t%d\nsound\t12\tBrowser\t0\n'; scene(extra=N % 0); time.sleep(1); tap(440, 350); time.sleep(2.5); shot('65-den'); tap(600, 221); time.sleep(2.5); shot('66-sound'); said()
+    tap(600, 111); time.sleep(.5); print('bring here ', [l for l in said() if l.startswith('ear')]); scene(extra=N % 1); quiet = ('aud\t' + base64.b64encode(bytes(3840)).decode() + '\n').encode(); t0 = time.time()
+    for i in range(250):
+        with pen: s.sendall(quiet)
+        time.sleep(max(0, t0 + i * .02 - time.time()))
+        if i == 150: print('playing    ', [l.strip()[:90] for l in adb('shell', 'dumpsys media.audio_flinger').decode(errors='replace').splitlines() if '48000' in l][:3]); shot('67-here')
+    tap(600, 111); time.sleep(.4); print('send back  ', [l for l in said() if l.startswith('ear')]); scene(extra=N % 0); time.sleep(4); home()
+    tap(700, 350); time.sleep(1.2); tap(366, 44); time.sleep(1); said(); time.sleep(3); L = said(); print('air at rest', L[:4], len(L)); tap(700, 360); time.sleep(.3); print('left       ', [l for l in said() if l[0] == 'b']); tap(700, 120); time.sleep(.3); print('right      ', [l for l in said() if l[0] == 'b'])
+    swipe(200, 240, 400, 240, 500); time.sleep(.3); L = said(); print('scroll     ', sum(int(l.split('\t')[1]) for l in L if l.startswith('scroll')), 'moves meanwhile', sum(l.startswith('move') for l in L)); home(); home()
+    tap(140, 350); time.sleep(1); tap(780, 44); time.sleep(.4); tap(160, 44); time.sleep(.3); tap(320, 44); time.sleep(.3); tap(460, 44); time.sleep(.3); shot('68-setup'); swipe(734, 289, 640, 320, 500); time.sleep(.3); tap(790, 44); time.sleep(.5); said()
+    swipe(427, 170, 530, 270, 700); time.sleep(.1); L = [l.split('\t') for l in said() if l.startswith('wheel')]; print('touch steer', 'most', max(int(l[1]) for l in L), 'parts', len(L[0])); time.sleep(1); print('sprang back', said()[-1:]); shot('69-garage')
+    front(); adb('shell', 'input swipe 120 182 120 182 400'); time.sleep(.2); print('handbrake  ', any(l.startswith('wheel') and l.endswith('\t1') for l in said())); home(); sys.exit()
 if sys.argv[3:] == ['new']:
     B = ''.join(f'b\t{k}\t{t}\n' for k, t in [('s', 'WhatsApp'), ('h', 'Asha'), ('d', '3 messages'), ('h', 'Weekend football'), ('d', '1 message'), ('s', 'Email'),
         ('h', 'Northwind Bank'), ('d', 'Your statement for December is ready to view online'), ('h', 'Dev'), ('d', 'Can you look at the landing page before Friday?'),

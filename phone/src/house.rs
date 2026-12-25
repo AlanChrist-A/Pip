@@ -18,7 +18,7 @@ const WID: [f32; 3] = [242.0, 258.0, 254.0];
 pub const ROOMS: [Place; 7] = [
     Place { kind: Room::Workshop, name: "Workshop", at: (X[0], UP, WID[0], RH), wall: 0xE9A23B },
     Place { kind: Room::Study, name: "Study", at: (X[1], UP, WID[1], RH), wall: 0x5FB8A5 },
-    Place { kind: Room::Post, name: "Post room", at: (X[2], UP, WID[2], RH), wall: 0xE8836B },
+    Place { kind: Room::Post, name: "Inbox", at: (X[2], UP, WID[2], RH), wall: 0xE8836B },
     Place { kind: Room::Garage, name: "Garage", at: (X[0], LOW, WID[0], RH), wall: 0x8FA9C9 },
     Place { kind: Room::Den, name: "Den", at: (X[1], LOW, WID[1], RH), wall: 0xB58BC4 },
     Place { kind: Room::Desk, name: "Trackpad", at: (X[2], LOW, WID[2], RH), wall: 0x9DBE6A },
@@ -279,7 +279,7 @@ fn prop(g: &mut Gfx, k: Room, m: &Model, x: f32, f: f32, w: f32, t: f32, dark: u
             g.rect(x + w - 34.0, f - 108.0, 20.0, 6.0, dark); g.rect(x + w - 31.0, f - 102.0, 14.0, 13.0, if on { RED } else { mix(RED, INK, 0.55) });
             if on { g.recta(x + w - 60.0, f - 104.0, 72.0_f32.min(60.0), 40.0, RED, 0.22) }
             if !m.online { return off() }
-            if s.is_empty() { return ("no agents".into(), dim) }
+            if s.is_empty() { return ("quiet".into(), dim) }
             let (wd, c) = agent_word(s);
             (wd.to_lowercase(), c)
         }
@@ -373,13 +373,20 @@ pub fn icon_home(g: &mut Gfx, x: f32, y: f32, c: u32) {
     g.rect(x + 4.0, y + 20.0, 28.0, 20.0, c); g.rect(x + 14.0, y + 28.0, 8.0, 12.0, INK);
 }
 
-pub fn pedal(g: &mut Gfx, x: f32, name: &str, c: u32, on: bool, deep: u32) {
-    let d = if on { 14.0 } else { 0.0 };
-    g.rect(x, 130.0, 160.0, 318.0, deep);
-    g.rect(x + 12.0, 142.0 + d, 136.0, 294.0 - d, if on { c } else { mix(c, deep, 0.45) });
-    for i in 0..6 { g.recta(x + 26.0, 168.0 + d + i as f32 * 30.0, 108.0, 10.0, INK, 0.28) }
-    let w = g.width(name, 38);
-    g.text(x + 80.0 - w / 2.0, 404.0, 38, name, INK);
+pub fn pedal(g: &mut Gfx, (x, y, w, h): (f32, f32, f32, f32), name: &str, c: u32, on: bool, deep: u32) {
+    let d = if on { 14.0_f32.min(h * 0.08) } else { 0.0 };
+    g.rect(x, y, w, h, deep);
+    g.rect(x + 12.0, y + 12.0 + d, w - 24.0, h - 24.0 - d, if on { c } else { mix(c, deep, 0.45) });
+    for i in 0..((h - 120.0) / 34.0).max(0.0) as i32 { g.recta(x + 26.0, y + 36.0 + d + i as f32 * 30.0, w - 52.0, 10.0, INK, 0.28) }
+    let size = if name.len() > 5 { 23 } else { 38 };
+    let tw = g.width(name, size);
+    g.text(x + w / 2.0 - tw / 2.0, y + h - if h < 150.0 { h / 2.0 - 10.0 } else { 44.0 }, size, name, INK);
+}
+
+/// A microphone, 24 wide.
+pub fn icon_mic(g: &mut Gfx, x: f32, y: f32, c: u32) {
+    g.rect(x + 7.0, y, 10.0, 18.0, c); g.rect(x + 1.0, y + 12.0, 3.0, 9.0, c); g.rect(x + 20.0, y + 12.0, 3.0, 9.0, c);
+    g.rect(x + 4.0, y + 21.0, 16.0, 3.0, c); g.rect(x + 10.0, y + 24.0, 4.0, 6.0, c); g.rect(x + 5.0, y + 30.0, 14.0, 3.0, c);
 }
 
 pub fn wheel(g: &mut Gfx, cx: f32, cy: f32, r: f32, deg: f32, deep: u32) {

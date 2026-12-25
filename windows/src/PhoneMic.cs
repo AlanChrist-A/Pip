@@ -13,7 +13,7 @@ namespace DeskPip
     sealed class PhoneMic : IDisposable
     {
         const string CableMic = "CABLE Output", CableSpeaker = "CABLE Input";
-        const int Rate = 16000, FrameBytes = Rate * 2 / 10, MaxBytes = Rate * 2 * 60;
+        const int Rate = 16000, FrameBytes = Rate * 2 / 10, MaxBytes = Rate * 2 * 120;
         static readonly string NotePath = Path.Combine(Settings.Dir, "phone-mic.txt");
 
         readonly Action<Action> ui;
@@ -30,6 +30,9 @@ namespace DeskPip
         DateTime restUntil = DateTime.MinValue, checkedAt = DateTime.MinValue;
         bool ready;
         public volatile bool On;
+        public volatile string Said = "";       // what became of the last recording, for the phone: a number, then 1 sent, 0 failed, 2 nothing heard
+        int said;
+        public void Tell(int how) { Said = "said\t" + ++said + "\t" + how + "\n"; }
 
         public PhoneMic(Action<Action> ui, Func<Assistant> pip)
         {
@@ -91,11 +94,9 @@ namespace DeskPip
                 if (frame.Length >= FrameBytes)
                 {
                     Vad.Result v = vad.Push(frame.ToArray());
-                    double secs = frame.Length / (Rate * 2.0);
                     frame.SetLength(0);
                     if (v.SpeechStarted) spoke = true;
-                    if (spoke && v.SilentFrames * secs >= 1.6 || total >= MaxBytes) ending = true;
-                    else if (!spoke && total > Rate * 2 * 8) ending = cancel = true;       // nobody said anything
+                    if (total >= MaxBytes) ending = true;       // otherwise it ends when the user says so: a pause to think isn't the end
                 }
             }
         }
@@ -124,7 +125,8 @@ namespace DeskPip
             {
                 After(drop ? 1 : 300, delegate
                 {
-                    pip().PhoneTalkEnd(toCursor, drop, delegate (bool ok) { if (!ok) Rest(); });
+                    if (drop) Tell(2); else if (toCursor) Tell(1);
+                    pip().PhoneTalkEnd(toCursor, drop, delegate (bool ok) { Tell(ok ? 1 : 0); if (!ok) Rest(); });
                     After(700, delegate { if (On) return; player.Close(); PutBack(); });
                 });
             });
@@ -201,6 +203,7 @@ namespace DeskPip
             }
         }
 
+        public int Waiting { get { lock (gate) { return sent.Count; } } }
         public bool Busy { get { lock (gate) { return sent.Count > 0; } } }
 
         public void Sweep()

@@ -27,9 +27,12 @@ Keys, tokens, the Gmail app password, the phone pairing and the relay key are en
 - **Pairing:** happens over USB, with a new random 256-bit key each time. Pairing again cancels the old one.
 - **Allowed commands only:** the laptop acts on a fixed list and ignores everything else.
 - **Laptop locked:** no mouse, keyboard or buttons. To-dos, notes, scans and music keys still work.
-- **Away from home:** a shorter list. Never the mouse, keyboard, steering, clipboard or screenshots.
+- **Away from home:** a shorter list. Never the mouse, keyboard, steering, sound, microphone, clipboard or screenshots.
 - **Clipboard:** copied only when you tap, and never when a password manager has marked it private.
-- **Microphone:** needs a hold, never a tap.
+- **Microphone:** on only after you tap Talk or Speak, hold Pip, or lend it to a call in the Den. Talking fills the screen until you end it. A lent microphone shows in the Den, works with the phone's screen off, and is taken back when the link drops.
+- **Sound:** one app's sound travels inside the same encrypted link. Neither side saves it.
+- **Browser tabs:** the optional extension talks to Pip on this computer only (port 47616). Pip accepts no other extension or web page there, by the `Origin` the browser sets. Another program running as you could fake that, but it could already do far more. The extension hears a tab only after you clicked its button there.
+- **Workshop:** the laptop sends names, ports and states only. Never what a chat says.
 
 ## Known limits
 

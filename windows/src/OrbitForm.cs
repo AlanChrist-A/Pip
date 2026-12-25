@@ -58,6 +58,7 @@ namespace DeskPip
             View.Selected = -1;
             View.Expand = 0;
             View.Open = 0;
+            View.wasMoving = false;        // or the time since the last close would count as animation time
             View.AppsView = false;
             View.Mouse = new PointF(-1, -1);
             for (int i = 0; i < 3; i++) View.Ang[i] = new[] { 205f, 270f, 335f }[i];

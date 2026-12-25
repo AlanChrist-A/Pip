@@ -32,17 +32,17 @@ namespace DeskPip
             ui.SetState("SEARCHING YOUR NOTES…", Theme.Purple, true);
             app.Mascot.Brain.Thinking = true;
             Settings cfg = Cfg;
-            string q = s.Query;
+            string q = s.Query, day = s.Target;
             ThreadPool.QueueUserWorkItem(delegate
             {
                 string top = null, mode = "", answer;
-                try { answer = VaultSearch.Answer(cfg, q, out top, out mode); }
+                try { answer = day.Length > 0 ? VaultSearch.Changed(cfg, day, DateTime.Now, out top) : VaultSearch.Answer(cfg, q, out top, out mode); }
                 catch (Exception ex) { answer = "✗ " + ex.Message; }
                 app.Ui(delegate
                 {
                     app.Mascot.Brain.Thinking = false;
                     if (my != session) return;
-                    ui.SetState(mode == "smart" ? "FROM YOUR NOTES" : "FROM YOUR NOTES (keyword search)", Theme.Accent, false);
+                    ui.SetState(mode == "smart" || day.Length > 0 ? "FROM YOUR NOTES" : "FROM YOUR NOTES (keyword search)", Theme.Accent, false);
                     ui.ShowReply(answer);
                     bodyHasReply = true;
                     var btns = new List<KeyValuePair<string, Action>>();
@@ -255,6 +255,9 @@ namespace DeskPip
             if (unsaved.Count > 0 || up > 3 * 86400) rows.Add(new CardRow { Head = "Before you go", Section = true });
             if (unsaved.Count > 0) rows.Add(new CardRow { Head = "Unsaved work?", Sub = string.Join(", ", unsaved.ToArray()), Dot = Theme.Red });
             if (up > 3 * 86400) rows.Add(new CardRow { Head = "Up for " + Fmt.Duration(up), Sub = "a restart tonight would freshen things up", Dot = Theme.Yellow });
+            var told = new List<string>();
+            foreach (var r in rows) if (!r.Section) told.Add(r.Head + (string.IsNullOrEmpty(r.Sub) ? "" : ": " + r.Sub));
+            ui.ShowReply(string.Join(". ", told.ToArray()) + ".");      // the phone shows this; here the card does
             ui.Close_();
             app.ShowCard("Day wrapped", Theme.Accent, rows, 0,
                 new KeyValuePair<string, Action>("Lock PC", delegate { app.HideCard(); LockWorkStation(); }),
@@ -274,14 +277,17 @@ namespace DeskPip
             app.Mascot.Brain.Thinking = true;
             string winTitle = "";
             if (target != IntPtr.Zero) { var sb2 = new StringBuilder(256); Native.GetWindowText(target, sb2, 256); winTitle = sb2.ToString(); }
-            string sel = GrabSelection();
+            // From the phone the screen matters only when the question points at it; reading it costs time and takes the keyboard.
+            bool look = session != phoneSession || Regex.IsMatch(s.Query, @"\b(this|screen|page|window|tab|selected|selection)\b", RegexOptions.IgnoreCase);
+            if (!look) winTitle = "";
+            string sel = look ? GrabSelection() : "";
             IntPtr h = target;
             Settings cfg = Cfg;
             string question = s.Query;
             string pipCtx = app.ContextSnapshot();
             ThreadPool.QueueUserWorkItem(delegate
             {
-                string vis = sel.Length >= 200 ? "" : UiAuto.VisibleText(h, 2500);
+                string vis = sel.Length >= 200 || !look ? "" : UiAuto.VisibleText(h, 2500);
                 string ctx = "";
                 if (pipCtx.Length > 0)
                     ctx = "\n\nDeskPip Live Context:\n" + pipCtx;

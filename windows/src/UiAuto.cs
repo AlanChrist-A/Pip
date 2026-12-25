@@ -115,6 +115,21 @@ namespace DeskPip
 #endif
         }
 
+        // True when the window shows a button whose name starts with these words.
+        public static bool HasButton(IntPtr hwnd, string start, int ms)
+        {
+#if UIA
+            return Limited(delegate
+            {
+                foreach (AutomationElement b in AutomationElement.FromHandle(hwnd).FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button)))
+                    if ((b.Current.Name ?? "").StartsWith(start, StringComparison.OrdinalIgnoreCase)) return true;
+                return false;
+            }, ms, false);
+#else
+            return false;
+#endif
+        }
+
         static string ProcName(int pid)
         {
             try { using (var p = System.Diagnostics.Process.GetProcessById(pid)) return p.ProcessName; }

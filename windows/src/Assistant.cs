@@ -210,6 +210,7 @@ namespace DeskPip
             if (wisprHolding || wisprLocked) return false;
             if (toCursor) return true;
             Listen();
+            phoneSession = session; PhoneTurn++;
             Key(0xE8, false); Key(0xE8, true);          // an unused key: Windows lets a program come forward only right after input
             Native.SetForegroundWindow(ui.Handle);
             if (Native.GetForegroundWindow() == ui.Handle) return true;
@@ -281,7 +282,9 @@ namespace DeskPip
                 if (live != null) { live.Abort(); live = null; }
                 speaker.Stop();                       // closing the popup also stops Pip talking
                 history.Clear();
+                bool theirs = session == phoneSession;
                 session++;
+                if (theirs) phoneSession = session;      // closed, but the phone still gets what it said
             };
             mic.Level += delegate (float l) { ui.SetLevel(l); };
             mic.Finished += OnRecorded;
@@ -909,8 +912,27 @@ namespace DeskPip
         bool SmartReady { get { return Cfg.SmartBase.Length > 0 && Cfg.SmartModel.Length > 0; } }
 
         // ================================================================== running steps
-        // What Pip's window says right now, for the phone that asked.
-        public string Shown { get { return ui.Body; } }
+        // For the phone: what became of the last thing it asked. A turn is one question.
+        int phoneSession = -1;
+        public int PhoneTurn;
+        public string Shown { get { return session == phoneSession ? ui.Body : ""; } }
+        public bool PhoneBusy { get { return session == phoneSession && (busy || app.Mascot.Brain.Thinking); } }
+
+        // Words that were spoken to the phone: like typing them to Pip.
+        public void FromPhone(string text)
+        {
+            if (live != null) { live.Abort(); live = null; }
+            speaker.Stop();
+            dictating = whisperMode = false;
+            Remember();
+            NewSession(false);
+            phoneSession = session; PhoneTurn++;
+            app.HideOrbit();
+            app.HideBubble();
+            ui.Anchor_(app.Mascot.CenterX, app.Mascot.Lane.Top);
+            ui.ShowQuiet();
+            Run(text);
+        }
 
         public void Run(string utterance)
         {

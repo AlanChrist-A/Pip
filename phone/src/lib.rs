@@ -5,13 +5,16 @@ mod house;
 mod keep;
 mod link;
 mod scan;
+mod aim;
+mod sound;
 
 use gfx::{mix, Gfx, H, W};
 use house::{Room, ROOMS};
+use keep::Drive;
 use link::Model;
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -108,6 +111,19 @@ impl Board {
 }
 
 // ------------------------------------------------------------------ app
+/// A voice message from the first word to the answer. Nothing ends it but the user, the laptop leaving, or two minutes.
+enum Stage { Hear, Finish(Instant), Send(Instant), Over(&'static str, String, u32, Instant) }
+struct Talk {
+    to: u8,                     // 1 to Pip, 2 to type on the laptop
+    at: Instant, stage: Stage,
+    words: String,              // finished sentences from the phone's own speech service
+    again: Option<Instant>,     // it stops after each sentence, so it is started again
+    wispr: Option<Instant>, on: bool,       // the voice goes to Wispr on the laptop since then, and the laptop is listening
+    said: i32, turn: i32,       // the laptop's last message number and question before this one
+    busy: bool,                 // Pip is still at it
+}
+static LEVEL: AtomicU32 = AtomicU32::new(0);
+
 struct Finger { x: f32, y: f32, x0: f32, y0: f32, at: Instant, last: Instant, speed: f32, moving: bool, moved: bool }
 
 pub struct App {
@@ -140,8 +156,27 @@ pub struct App {
     grav: (f32, f32),
     centre: f32,
     steer: f32,
-    wasd: bool,
+    drive: Drive,
+    setup: bool,                        // things in the Garage can be dragged
+    grab: Option<(i32, usize, f32, f32)>,
+    spin: Option<(i32, f32)>,           // the finger on the wheel, and where it was
+    turned: f32,
     sent: Instant,
+    // air mouse, held upright
+    air: bool,
+    lean: bool,
+    up: [f32; 3],
+    flat: Option<f32>,
+    aim: aim::Aim, sensed: [Instant; 2], sure: i32,        // sure: how far Android trusts the compass, 0 to 3
+    recent: Vec<(Instant, f32, f32)>,       // the last moment of pointing: a finger landing on a button shakes the phone, so that much is taken back
+    nudge: (f32, f32), haul: bool,
+    felt: Instant,
+    click: [Option<i32>; 2],
+    clicked: Instant,
+    // the laptop's sound
+    ear: bool,
+    trouble: Option<i32>, wants: Option<i32>,
+    look: Option<Instant>,
     // keyboard
     keys: bool,
     mods: u8,
@@ -154,13 +189,11 @@ pub struct App {
     bubble_opens: bool,
     nap: u64,           // milliseconds to rest after this frame
     // talking
-    listen: u8,         // 1 to Pip, 2 to type on the laptop
+    talk: Option<Talk>,
     heard: String,
-    wispr: Option<Instant>,     // the voice is going to Wispr on the laptop since then
-    wispr_on: bool,             // and the laptop has said it is listening
+    wave: Vec<f32>,
     inbox: String,
     reply: String,
-    reply_at: Option<Instant>,
     answer: bool,       // the board shows Pip's reply
     toast: Option<(String, Instant)>,
     clip: String,
@@ -179,6 +212,7 @@ pub struct App {
     born: Instant,
 }
 
+const ASKED: &str = "Sent to Pip";
 const MODS: [&str; 3] = ["ctrl", "alt", "win"];
 const KEYS: [(&str, &str); 9] = [("Esc", "esc"), ("Tab", "tab"), ("Ctrl", ""), ("Alt", ""), ("Win", ""), ("◀", "left"), ("▲", "up"), ("▼", "down"), ("▶", "right")];
 const KEY_X: f32 = 98.0;
@@ -186,6 +220,12 @@ const KEY_W: f32 = 74.0;
 const KEYS_AT: f32 = 690.0;
 const SLIDES_AT: f32 = 562.0;
 const SPEAK_AT: f32 = 434.0;
+const AIR_AT: f32 = 306.0;
+const TALK: (f32, f32, f32, f32) = (744.0, 6.0, 104.0, 68.0);
+const SEND_Y: f32 = 360.0;
+const SETUP: [(f32, f32); 6] = [(98.0, 138.0), (240.0, 172.0), (416.0, 112.0), (532.0, 100.0), (636.0, 100.0), (740.0, 106.0)];
+const PAD_Y: (f32, f32) = (92.0, 566.0);
+const RANGES: [i32; 5] = [20, 26, 34, 45, 60];
 const NOTE_AT: f32 = 290.0;
 const SCAN_AT: f32 = 402.0;
 const HOME: (f32, f32, f32, f32) = (12.0, 8.0, 76.0, 72.0);
@@ -201,14 +241,16 @@ impl App {
     }
 
     fn enter(&mut self, room: usize) {
-        self.room = room; self.reading = false; self.answer = false; self.open = true; self.page = 0; self.board = Board::new(); self.buzz = true;
+        self.room = room; self.reading = false; self.answer = false; self.ear = false; self.setup = false; self.open = true; self.page = 0; self.board = Board::new(); self.buzz = true;
+        self.look = None; self.spin = None; self.turned = 0.0; self.drive = keep::drive();
         self.centre = if self.held() { self.angle() } else { 0.0 }; self.steer = 0.0;
     }
     fn leave(&mut self) {
         if self.keys { self.toggle_keys(); }
         self.stop_writing();
         self.slides = None;
-        if self.listen != 0 { self.hush(true) }
+        self.cancel();
+        self.fly(false);
         self.open = false; self.fingers.clear(); self.pressed = None; self.buzz = true;
         self.release();
     }
@@ -225,28 +267,80 @@ impl App {
     }
     fn toast(&mut self, s: &str) { self.toast = Some((s.into(), Instant::now())) }
 
+    /// Starts a voice message. It runs until the user taps Send or Throw away.
     fn listen(&mut self, to: u8) {
-        self.buzz = true; self.reply_at = None;
-        if self.listen != 0 { return self.hush(false) }
-        self.listen = to; self.heard.clear();
-        let wispr = { let m = self.model.lock().unwrap(); m.wispr && m.online && !m.away && !m.locked };
-        if wispr { self.wispr = Some(Instant::now()); self.wispr_on = false; self.ime |= 512; self.say(format!("mic\t{to}")) } else { self.ime |= 64 }
+        self.buzz = true; self.heard.clear(); self.reply.clear(); self.wave.clear();
+        let (near, wispr, lent, said, turn) = { let m = self.model.lock().unwrap(); (m.online && !m.away && !m.locked, m.wispr, m.earmic, m.said.0, m.turn) };
+        let now = Instant::now();
+        self.talk = Some(Talk { to, at: now, stage: Stage::Hear, words: String::new(), again: None, wispr: (near && wispr).then_some(now), on: false, said, turn, busy: true });
+        if lent && near { return self.over("Microphone in use", "A call on the laptop has it. Take it back in the Den.", AMBER) }
+        if near && wispr { self.ime |= 512; self.say(format!("mic\t{to}")) } else { self.ime |= 64 }
     }
-    /// Stops listening. What Wispr has heard so far is used, unless it is thrown away.
-    fn hush(&mut self, away: bool) {
-        let to = std::mem::take(&mut self.listen);
-        if self.wispr.take().is_none() { self.ime |= 128; return }
-        self.ime |= 1024;
-        self.say(if away { "mic\t-1" } else { "mic\t0" }.into());
-        if !away && to == 1 { self.reply.clear(); self.reply_at = Some(Instant::now()) }
+    fn over(&mut self, big: &'static str, small: &str, c: u32) {
+        self.buzz = true;
+        if let Some(t) = &mut self.talk { t.stage = Stage::Over(big, small.into(), c, Instant::now()) }
     }
-    /// Follows the laptop: it notices the end of the sentence, and if it never starts, the phone's own speech service takes over.
-    fn wispr(&mut self, m: &Model) {
-        let Some(t) = self.wispr else { return };
-        if !m.online || m.locked { self.hush(true); return self.toast("The laptop stopped listening") }
-        if m.mic { self.wispr_on = true }
-        else if self.wispr_on { self.hush(false) }
-        else if t.elapsed() > Duration::from_secs(3) { self.wispr = None; self.say("mic\t-1".into()); self.ime |= 1024 | 64 }
+    fn cancel(&mut self) {
+        let Some(t) = self.talk.take() else { return };
+        self.buzz = true;
+        if !matches!(t.stage, Stage::Hear | Stage::Finish(_)) { return }
+        if t.wispr.is_some() { self.ime |= 1024; self.say("mic\t-1".into()) } else { self.ime |= 8192 }
+    }
+    /// The user is done speaking.
+    fn finish(&mut self) {
+        let Some(t) = &mut self.talk else { return };
+        if !matches!(t.stage, Stage::Hear) { return }
+        self.buzz = true;
+        if t.wispr.is_some() { t.stage = Stage::Send(Instant::now()); self.ime |= 1024; self.say("mic\t0".into()) }
+        else { t.stage = Stage::Finish(Instant::now()); self.ime |= 128 }
+    }
+    /// Sends what the phone's own speech service heard.
+    fn deliver(&mut self) {
+        let Some(t) = &mut self.talk else { return };
+        let (to, text) = (t.to, format!("{} {}", t.words, self.heard).trim().chars().take(1000).collect::<String>());
+        if text.is_empty() { return self.over("Nothing heard", "Nothing was sent. Try again, closer to the phone.", AMBER) }
+        let near = { let m = self.model.lock().unwrap(); m.online && !m.away && !m.locked };
+        self.heard = text.clone();
+        match (near, to) {
+            (true, 2) => { self.say(format!("text\t{text} ")); self.over("Typed on the laptop", &text, GREEN) }
+            (true, _) => { t.stage = Stage::Send(Instant::now()); self.say(format!("say\t{text}")) }
+            _ => { keep::note(&text); self.over("Kept as a note", "The laptop can't be reached. The words go to your notes when it's back.", AMBER) }
+        }
+    }
+    /// Follows a voice message along, so its end is always shown.
+    fn follow(&mut self, m: &Model) {
+        let Some(t) = &mut self.talk else { return };
+        self.awake = Instant::now();
+        let near = m.online && !m.away && !m.locked;
+        match &t.stage {
+            Stage::Hear => if let Some(s) = t.wispr {
+                if !near { self.ime |= 1024; return self.over("Not sent", "The laptop went away while you spoke.", RED) }
+                if m.mic { t.on = true }
+                else if t.on { self.finish() }          // two minutes are up
+                else if s.elapsed() > Duration::from_secs(3) { t.wispr = None; t.at = Instant::now(); self.ime |= 1024 | 64; self.say("mic\t-1".into()) }
+            } else if t.again.is_some_and(|a| a.elapsed() > Duration::from_millis(250)) { t.again = None; self.ime |= 64 },
+            Stage::Finish(s) => if s.elapsed() > Duration::from_millis(2500) { self.deliver() },
+            Stage::Send(s) => {
+                let s = s.elapsed().as_secs();
+                if m.said.0 != t.said { match (m.said.1, t.to) {
+                    (1, 2) => self.over("Typed on the laptop", "It went where the cursor is.", GREEN),
+                    (1, _) => self.over(ASKED, "", GREEN),
+                    (2, _) => self.over("Nothing heard", "Nothing was sent. Try again, closer to the phone.", AMBER),
+                    _ => self.over("Not sent", "Wispr didn't answer. Try again: the phone will listen by itself.", RED),
+                } } else if !m.online { self.over("Maybe not sent", "The laptop went away before it answered.", RED) }
+                else if s > 70 { self.over("Not sent", "The laptop didn't answer.", RED) }
+            }
+            Stage::Over(big, _, _, s) => {
+                let (mut since, asked) = (*s, *big == ASKED);
+                if asked && m.turn != t.turn {
+                    if m.reply != self.reply || t.busy && !m.thinking { self.reply = m.reply.clone(); since = Instant::now() }     // time to read starts now
+                    t.busy = m.thinking;
+                }
+                let stay = if !asked { 6 } else if t.busy { 200 } else if self.reply.is_empty() { 6 } else { 60 };
+                if let Stage::Over(_, _, _, s) = &mut t.stage { *s = since }
+                if since.elapsed().as_secs() > stay || asked && !m.online { self.talk = None }
+            }
+        }
     }
 
     /// Text from Android, one character at a time: 1 its clipboard, 2 what was said, 3 what is being said, 4 nothing heard.
@@ -258,18 +352,24 @@ impl App {
             1 if t.is_empty() => self.toast("Nothing copied here yet"),
             1 => { self.say(format!("clip\t{}", link::escape(&t))); self.toast("Sent to the laptop") }
             3 => self.heard = t,
+            6 => self.cancel(),             // the app left the screen
             _ => {
-                if self.wispr.is_some() { self.hush(true); return self.toast("The microphone is busy") }
-                let to = std::mem::take(&mut self.listen);
-                if to == 0 { return }
-                if what == 4 { return self.toast("I didn't catch that") }
-                let m = self.model.lock().unwrap().clone();
-                if m.online && !m.away && !m.locked {
-                    if to == 2 { return self.say(format!("text\t{t} ")) }
-                    self.toast(&format!("“{t}”"));
-                    self.reply.clear(); self.reply_at = Some(Instant::now());
-                    self.say(format!("say\t{t}"));
-                } else if to == 1 { keep::note(&t); self.toast("Saved as a note") }
+                let Some(k) = &mut self.talk else { return };
+                if k.wispr.is_some() { if matches!(k.stage, Stage::Hear) { self.say("mic\t-1".into()); self.over("Microphone busy", "Another app is using it. Nothing was sent.", RED) } return }
+                let t = if what == 2 { t } else { std::mem::take(&mut self.heard) };
+                if !t.is_empty() { k.words = format!("{} {t}", k.words).trim().into() }
+                self.heard.clear();
+                match k.stage {
+                    Stage::Finish(_) => self.deliver(),
+                    Stage::Hear if what == 5 => {
+                        let kept = !k.words.is_empty();
+                        if kept { keep::note(&k.words) }
+                        self.over("Can't listen now", if kept { "The speech service stopped. Your words are kept as a note." } else { "The phone's speech service isn't working. It needs the internet." }, RED)
+                    }
+                    Stage::Hear if k.at.elapsed() < Duration::from_secs(120) => k.again = Some(Instant::now()),
+                    Stage::Hear => self.deliver(),
+                    _ => {}
+                }
             }
         }
     }
@@ -291,6 +391,7 @@ impl App {
             ["mail", uids] => keep::mail(uids),
             ["timer"] => keep::timer(),
             ["flip"] => keep::flip(),
+            ["sounds"] => { self.ear = true; self.page = 0; self.board = Board::new() }
             ["clipget"] => self.say("clip".into()),
             ["clipput"] => self.ime |= 16,
             _ => { if a == "run\tbrief" { self.asked = Some(Instant::now()) } self.say(a) }
@@ -338,12 +439,12 @@ impl App {
         }
         if !m.online && matches!(ROOMS[self.room].kind, Room::Workshop | Room::Roof) { return (note("Looking for your laptop", &if m.seen.is_empty() { "It must be awake and online".into() } else { format!("Last seen {}, awake and online", m.seen) }), 1) }
         let all: Vec<Line> = match ROOMS[self.room].kind {
-            Room::Workshop if m.agents.is_empty() => note("No agents today", "Start Claude Code and it shows here"),
+            Room::Workshop if m.agents.is_empty() && m.jobs.is_empty() => note("Nothing running", "Claude, Codex, chats, servers, builds"),
             Room::Workshop => m.agents.iter().map(|a| {
                 let (s, c) = house::agent_word(&a.state);
                 let age = if a.mins < 1 { "NOW".into() } else if a.mins < 60 { format!("{} MIN", a.mins) } else { format!("{} HR", a.mins / 60) };
                 l(format!("{} {:<10}{:>7}", fit(&a.name, 18), s, age), vec![(0, CREAM), (19, c), (29, DIM)], None)
-            }).collect(),
+            }).chain(m.jobs.iter().map(|j| l(format!("{} {:<10}{:>7}", fit(&j.0, 18), fit(&j.1, 10), fit(&j.3, 7).trim()), vec![(0, CREAM), (19, [DIM, AMBER, GREEN][j.2.clamp(0, 2) as usize]), (29, DIM)], None))).collect(),
             Room::Study => {
                 let mut v = vec![l(format!("{:<22}{:>14}", fit("Add a to-do", 22), if m.todos.is_empty() { "" } else { "HOLD TO EDIT" }), vec![(0, AMBER), (22, DIM)], Some("add".into()))];
                 if m.todos.is_empty() { v.extend(note("Nothing to do", if m.online || m.known { "Enjoy it" } else { "Your list comes from the laptop once" })) }
@@ -355,10 +456,24 @@ impl App {
                 }));
                 v
             }
+            Room::Den if self.ear => {
+                let here = m.sounds.iter().any(|s| s.2);
+                let mut v: Vec<Line> = m.sounds.iter().map(|s| l(format!("{} {:>12}", fit(&s.1, 23), if s.2 { "SEND BACK" } else { "BRING HERE" }), vec![(0, if s.2 { GREEN } else { CREAM }), (24, AMBER)], Some(if s.2 { "ear".into() } else { format!("ear\t{}", s.0) }))).collect();
+                if !m.online || m.away || m.locked { return (note("Sound", if m.locked { "Unlock the laptop first" } else { "Only at home, with the laptop on" }), 1) }
+                if v.is_empty() { v = note("Nothing is playing", "Start a song or a call on the laptop") }
+                v.push(Line::default());
+                v.push(l(format!("{:<20}{:>16}", "MICROPHONE FOR CALLS", if m.earmic { "THIS PHONE" } else { "LAPTOP" }), vec![(0, DIM), (20, if m.earmic { RED } else { AMBER })], Some(format!("earmic\t{}", !m.earmic as i32))));
+                v.push(l(fit(if here { "Volume: this phone's side keys" } else { "Earphones: plug them in here" }, COLS), vec![(0, DIM)], None));
+                v
+            }
             Room::Den => {
                 let (s, c) = if m.focus_on { ("PAUSE", AMBER) } else if m.focus_active { ("RESUME", GREEN) } else { ("START", GREEN) };
                 let mut v = vec![l(format!("{:<8}{:<18}{:>10}", "FOCUS", m.focus, s), vec![(0, DIM), (8, CREAM), (26, c)], Some("timer".into())),
-                    l(format!("{:<26}{:>10}", "FACE DOWN STARTS IT", if m.flip { "ON" } else { "OFF" }), vec![(0, DIM), (26, if m.flip { GREEN } else { AMBER })], Some("flip".into())), Line::default()];
+                    l(format!("{:<26}{:>10}", "FACE DOWN STARTS IT", if m.flip { "ON" } else { "OFF" }), vec![(0, DIM), (26, if m.flip { GREEN } else { AMBER })], Some("flip".into())),
+                    if !m.online || m.away || m.locked { Line::default() } else {
+                        let here = m.sounds.iter().find(|s| s.2);
+                        l(format!("{:<8}{} {:>10}", "SOUND", fit(here.map_or("On the laptop", |s| &s.1), 17), if here.is_some() { "SEND BACK" } else { "BRING HERE" }), vec![(0, DIM), (8, if here.is_some() { GREEN } else { CREAM }), (26, AMBER)], Some("sounds".into()))
+                    }];
                 match &m.music {
                     _ if !m.online => v.extend(note("Music", "It plays from the laptop")),
                     _ if m.locked => v.extend(note("Music", "Unlock the laptop to see the track")),
@@ -450,12 +565,27 @@ impl App {
             }
             return
         }
+        if let Some(t) = &self.talk {
+            if kind != 2 { return }
+            self.fingers.clear(); self.pressed = None;
+            match t.stage {
+                Stage::Hear if y > SEND_Y => if x < 300.0 { self.cancel() } else { self.finish() },
+                Stage::Over(..) => {
+                    self.talk = None; self.buzz = true;
+                    if self.reply.chars().count() > 200 { self.read(); self.answer = true }
+                }
+                _ => {}
+            }
+            return
+        }
         let r = ROOMS[self.room].kind;
+        if self.open && self.air { return self.air_touch(kind, id, H - y, x) }
+        if self.open && r == Room::Garage && kind != 3 && !inside(self.fingers.get(&id).map_or((x, y), |f| (f.x0, f.y0)), HOME) { return self.garage(kind, id, x, y) }
         let pad = self.open && r == Room::Desk;
         if kind == 2 && self.bubble.is_some_and(|b| inside((x, y), b)) && self.fingers.get(&id).is_some_and(|f| !f.moved && inside((f.x0, f.y0), self.bubble.unwrap())) {
             self.fingers.clear(); self.pressed = None;
             if !self.bubble_opens { return }
-            if self.reply_at.is_some() { self.read(); self.answer = true; self.reply_at = None } else { self.read() }
+            self.read();
             return
         }
         if pad && self.slides.is_some() && kind != 3 {
@@ -515,7 +645,7 @@ impl App {
                     if self.fingers.is_empty() { self.most = 0 }
                     if f.moved || y >= TOP { return }
                     if !self.keys {
-                        if x > KEYS_AT { self.toggle_keys(); self.buzz = true } else if x > SLIDES_AT { self.slides = Some(Instant::now()); self.buzz = true } else if x > SPEAK_AT { self.listen(2) }
+                        if x > KEYS_AT { self.toggle_keys(); self.buzz = true } else if x > SLIDES_AT { self.slides = Some(Instant::now()); self.buzz = true } else if x > SPEAK_AT { self.listen(2) } else if x > AIR_AT { self.fly(true) }
                         return
                     }
                     let i = ((x - KEY_X) / KEY_W) as usize;
@@ -541,11 +671,6 @@ impl App {
                 let row = self.pressed.take();
                 if self.open {
                     if !f.moved && inside((x, y), HOME) { self.leave(); return }
-                    if r == Room::Garage {
-                        self.wheel();
-                        if !f.moved && y < TOP { if x > W - 200.0 { self.wasd = !self.wasd; } else if x > 300.0 { self.centre = self.angle(); } self.buzz = true; }
-                        return;
-                    }
                     if self.writing.is_some() {
                         if !f.moved && y < TOP && x > KEYS_AT { self.save_writing(); self.buzz = true } else if !f.moved && y < TOP && x > KEYS_AT - 154.0 { self.stop_writing(); self.buzz = true }
                         return
@@ -560,16 +685,16 @@ impl App {
                     if !f.moved { if let Some(Some(a)) = row.and_then(|i| self.acts.get(i).cloned()) { 
                         self.act(a, f.at.elapsed() > Duration::from_millis(500));
                     } }
-                } else if !f.moved && (self.listen == 1 || f.at.elapsed() > Duration::from_millis(400)) && { let p = self.pip.top();   // held: he walks about, so a tap meant for a room must not open the microphone
+                } else if !f.moved && inside((x, y), TALK) { self.listen(1);
+                } else if !f.moved && f.at.elapsed() > Duration::from_millis(400) && { let p = self.pip.top();   // held: he walks about, so a tap meant for a room must not open the microphone
                     inside((x, y), (p.0 - 36.0, p.1, 72.0, 76.0)) } {
                     self.listen(1);
                 } else if !f.moved {
                     if let Some(i) = ROOMS.iter().position(|q| inside((x, y), q.at)) { self.enter(i) }
                 }
             }
-            _ => { self.fingers.clear(); self.pressed = None; self.release(); }
+            _ => { self.fingers.clear(); self.pressed = None; self.release(); self.spin = None; self.grab = None; if self.open && r == Room::Garage { self.wheel() } }
         }
-        if self.open && r == Room::Garage { self.wheel() }
     }
 
     // -------------------------------------------------------------- frame
@@ -582,7 +707,7 @@ impl App {
 
         if RINGING.load(Relaxed) { self.nap = 0; self.dim = false; self.found(); return 0 }
         (self.flip_on, self.focus_on) = (m.flip, m.focus_on);
-        self.wispr(&m);
+        self.follow(&m);
         if !m.got.is_empty() { self.toast("The laptop has your picture") }
         if let Some((n, t)) = &m.clip { if *n != self.clip_seen {
             self.clip_seen = n.clone();
@@ -592,8 +717,11 @@ impl App {
                 None => self.toast("That one is marked private"),
             }
         } }
-        if self.reply_at.is_some() && !m.reply.is_empty() && m.reply != self.reply { self.reply = m.reply.clone(); self.reply_at = Some(Instant::now()) }
-        if self.reply_at.is_some_and(|t| t.elapsed() > Duration::from_secs(20)) { self.reply_at = None }
+        if self.trouble.is_some_and(|t| t != m.eartrouble) && m.eartrouble > 0 { self.toast("Windows refused, sound stays there") }
+        if self.wants.is_some_and(|t| t != m.earclick.0) && m.earclick.0 > 0 { self.toast(&format!("On the laptop, click Pip's button on {}", m.earclick.1)) }
+        if m.online { self.trouble = Some(m.eartrouble); self.wants = Some(m.earclick.0) }
+        let show = match ROOMS[self.room].kind { Room::Workshop => "shop", Room::Den => "den", _ => "" };
+        if self.open && !show.is_empty() && m.online && !m.away && self.look.map_or(true, |t| t.elapsed() > Duration::from_secs(2)) { self.look = Some(Instant::now()); self.say(format!("look\t{show}")) }
         if m.call.is_none() || !m.online { self.call_hidden = None }
         self.call = m.call.clone().filter(|c| m.online && self.call_hidden.as_ref() != Some(c)).map(|(a, b)| (a, b, m.away));
         if self.call.is_some() { self.awake = Instant::now(); self.dim = false; self.nap = 0; self.ringing_call(); return std::mem::take(&mut self.buzz) as i32 }
@@ -623,13 +751,15 @@ impl App {
             let t = if self.still { 0.0 } else { self.time };
             self.pip.step(&m, if self.still { 10.0 } else { dt });
             house::draw(&mut self.g, &m, &self.pip, t);
+            let hot = z == 0.0 && self.fingers.values().any(|f| inside((f.x, f.y), TALK));
+            self.g.rect(TALK.0, TALK.1, TALK.2, TALK.3, if hot { AMBER } else { INK });
+            house::icon_mic(&mut self.g, TALK.0 + 12.0, TALK.1 + 17.0, if hot { INK } else { AMBER });
+            self.g.text(TALK.0 + 44.0, TALK.1 + 44.0, 28, "Talk", if hot { INK } else { CREAM });
             if z == 0.0 {
                 let toast = self.toast.as_ref().filter(|t| t.1.elapsed() < Duration::from_secs(4)).map(|t| t.0.clone());
-                let (text, opens) = if self.listen == 1 { (if self.wispr.is_some() { "Listening with Wispr".into() } else if self.heard.is_empty() { "Listening".into() } else { self.heard.clone() }, false) }
-                    else if self.reply_at.is_some() && !self.reply.is_empty() { (self.reply.clone(), true) }
-                    else if let Some(t) = toast { (t, false) }
+                let (text, opens) = if let Some(t) = toast { (t, false) }
                     else if ready { ("Your briefing is ready".into(), true) }
-                    else if self.born.elapsed() < Duration::from_secs(7) { ("Hold me to talk".into(), false) }
+                    else if self.born.elapsed() < Duration::from_secs(7) { ("Tap Talk to speak to me".into(), false) }
                     else { (String::new(), false) };
                 if !text.is_empty() { self.bubble = Some(house::bubble(&mut self.g, self.pip.top(), t, &text)); self.bubble_opens = opens; }
             }
@@ -641,9 +771,56 @@ impl App {
             self.inside(&m, dt);
             self.g.alpha = 1.0;
         }
+        if self.talk.is_some() { self.talking(); self.nap = 0; return std::mem::take(&mut self.buzz) as i32 | std::mem::take(&mut self.ime) }
         // Nobody touching and nothing opening: half the frames, half the heat.
         self.nap = if self.awake.elapsed() > Duration::from_secs(6) && z == goal { 18 } else { 0 };
         std::mem::take(&mut self.buzz) as i32 | std::mem::take(&mut self.ime)
+    }
+
+    /// The voice message, over everything else.
+    fn talking(&mut self) {
+        let Some(t) = &self.talk else { return };
+        let g = &mut self.g;
+        g.recta(0.0, 0.0, W, H, INK, 0.97);
+        let mid = |g: &mut Gfx, y: f32, z: u16, s: &str, c: u32| { let w = g.width(s, z); g.text((W - w) / 2.0, y, z, s, c); };
+        let fold = |g: &mut Gfx, s: &str, y: f32, n: usize, end: bool, c: u32| {
+            let rows = wrap(s, 58);
+            let skip = if end { rows.len().saturating_sub(n) } else { 0 };
+            for (i, r) in rows.iter().skip(skip).take(n).enumerate() { mid(g, y + i as f32 * 36.0, 30, r, c) }
+        };
+        g.text(30.0, 50.0, 30, if t.to == 1 { "To Pip" } else { "To the laptop, where the cursor is" }, DIM);
+        match &t.stage {
+            Stage::Hear => {
+                let s = t.at.elapsed().as_secs(); let s = format!("{}:{:02}", s / 60, s % 60);
+                let w = g.width(&s, 30); g.text(W - 30.0 - w, 50.0, 30, &s, DIM);
+                let ready = t.wispr.is_none() || t.on;
+                mid(g, 128.0, 60, if ready { "Listening" } else { "One moment" }, if ready { AMBER } else { DIM });
+                self.wave.push(if ready { LEVEL.load(Relaxed) as f32 / 100.0 } else { 0.0 });
+                if self.wave.len() > 48 { self.wave.remove(0); }
+                for (i, v) in self.wave.iter().enumerate() { let h = 6.0 + v * 70.0; g.rect(W / 2.0 - 336.0 + i as f32 * 14.0, 196.0 - h / 2.0, 9.0, h, AMBER) }
+                let words = format!("{} {}", t.words, self.heard);
+                if words.trim().is_empty() { mid(g, 290.0, 26, "Pause as long as you like. It goes when you tap Send.", DIM) } else { fold(g, &words, 270.0, 2, true, CREAM) }
+                for (x, w, s, bg, fg) in [(24.0, 262.0, "Throw away", 0x45434F, CREAM), (300.0, W - 324.0, "Send", GREEN, INK)] {
+                    g.rect(x, SEND_Y + 10.0, w, H - SEND_Y - 30.0, bg);
+                    let tw = g.width(s, 42); g.text(x + (w - tw) / 2.0, SEND_Y + 74.0, 42, s, fg);
+                }
+            }
+            Stage::Finish(_) | Stage::Send(_) => {
+                mid(g, 210.0, 60, "Sending", AMBER);
+                let dots = (self.time * 3.0) as usize % 4;
+                for i in 0..3 { g.rect(W / 2.0 - 34.0 + i as f32 * 28.0, 244.0, 12.0, 12.0, if i < dots || self.still { AMBER } else { 0x45434F }) }
+                fold(g, &self.heard, 320.0, 3, false, CREAM);
+            }
+            Stage::Over(big, small, c, _) => {
+                let said = *big == ASKED;
+                let (big, c) = if !said { (*big, *c) } else if t.busy { ("Pip is thinking", AMBER) } else if self.reply.is_empty() { ("Done", GREEN) } else { ("Pip says", GREEN) };
+                mid(g, 130.0, 60, big, c);
+                if !self.reply.is_empty() { fold(g, &self.reply, 200.0, 5, false, CREAM) }
+                else if said { fold(g, &self.heard, 200.0, 3, false, CREAM); mid(g, 340.0, 26, if t.busy { "The answer comes here. Tap to stop waiting." } else { "Look at the laptop." }, DIM) }
+                else { fold(g, small, 210.0, 4, false, CREAM) }
+                if !(said && t.busy && self.reply.is_empty()) { mid(g, 440.0, 26, if self.reply.chars().count() > 200 { "Tap to read it all" } else { "Tap to close" }, DIM) }
+            }
+        }
     }
 
     /// Someone is calling the laptop.
@@ -700,6 +877,8 @@ impl App {
     /// A new gravity reading, about 100 a second.
     fn tilt(&mut self, x: f32, y: f32, z: f32) {
         self.grav = (x, y);
+        for (u, v) in self.up.iter_mut().zip([x, y, z]) { *u += (v - *u) * 0.2 }
+        if self.air && self.open { if self.lean { self.leaning() } else { self.pointing(false, [x, y, z]) } return }
         if z < -8.5 && self.flip_on {
             let since = *self.down.get_or_insert_with(Instant::now);
             if !self.flipped && since.elapsed() > Duration::from_millis(1500) {
@@ -716,7 +895,11 @@ impl App {
         if !self.open || ROOMS[self.room].kind != Room::Garage || RINGING.load(Relaxed) { return }
         let mut a = self.angle() - self.centre;
         if a > 180.0 { a -= 360.0 } else if a < -180.0 { a += 360.0 }
-        let goal = if self.held() { (a / 45.0).clamp(-1.0, 1.0) } else { 0.0 };
+        if self.setup { return }
+        let goal = if self.drive.touch {
+            if self.spin.is_none() { self.turned *= 0.88 }          // let go, and it swings back
+            self.turned / self.lock()
+        } else if self.held() { (a / self.drive.range as f32).clamp(-1.0, 1.0) } else { 0.0 };
         let gap = goal - self.steer;
         self.steer += gap * (0.25 + gap.abs() * 3.0).min(1.0);      // smooths a trembling hand, follows a real turn at once
         self.awake = Instant::now();
@@ -724,26 +907,190 @@ impl App {
     }
     fn wheel(&mut self) {
         self.sent = Instant::now();
-        let (gas, brake) = self.pedals();
-        self.say(format!("wheel\t{}\t{}\t{}\t{}", (self.steer * 100.0) as i32, gas as i32, brake as i32, self.wasd as i32));
+        let [_, brake, gas, hand] = self.pedals();
+        self.say(format!("wheel\t{}\t{}\t{}\t{}\t{}", if self.setup { 0 } else { (self.steer * 100.0) as i32 }, gas as i32, brake as i32, self.drive.wasd as i32, hand as i32));
+    }
+    /// How far the wheel on the screen turns for full lock, in degrees.
+    fn lock(&self) -> f32 { 90.0 * self.drive.range as f32 / 34.0 }
+
+    /// Wheel, brake, go, handbrake. A handbrake that is off has no size.
+    fn boxes(&self) -> [(f32, f32, f32, f32); 4] {
+        let d = &self.drive;
+        let size = [(316.0, 316.0), (160.0, if d.hand { 196.0 } else { 318.0 }), (160.0, 318.0), if d.hand { (160.0, 108.0) } else { (0.0, 0.0) }];
+        std::array::from_fn(|i| (d.at[i].0 - size[i].0 / 2.0, d.at[i].1 - size[i].1 / 2.0, size[i].0, size[i].1))
+    }
+    /// What the fingers press. A finger beside the pedals counts for the nearest one, so nobody has to look down.
+    fn pedals(&self) -> [bool; 4] {
+        let (mut on, b) = ([false; 4], self.boxes());
+        if self.setup { return on }
+        for (id, f) in &self.fingers {
+            if f.y0 < TOP || self.spin.is_some_and(|s| s.0 == *id) { continue }
+            let far = |r: &(f32, f32, f32, f32)| (f.x - f.x.clamp(r.0, r.0 + r.2)).hypot(f.y - f.y.clamp(r.1, r.1 + r.3));
+            if let Some(i) = (1..4).filter(|i| b[*i].2 > 0.0).min_by(|i, j| far(&b[*i]).total_cmp(&far(&b[*j]))) { on[i] = true }
+        }
+        on
     }
 
-    fn pedals(&self) -> (bool, bool) {
-        let on = |right: bool| self.fingers.values().any(|f| f.y > TOP && (f.x > W / 2.0) == right);
-        (on(true), on(false))
+    fn garage(&mut self, kind: i32, id: i32, x: f32, y: f32) {
+        let now = Instant::now();
+        let c = self.drive.at[0];
+        let (angle, far) = ((y - c.1).atan2(x - c.0).to_degrees(), (x - c.0).hypot(y - c.1));
+        match kind {
+            0 => {
+                self.fingers.insert(id, Finger { x, y, x0: x, y0: y, at: now, last: now, speed: 0.0, moving: false, moved: false });
+                if y < TOP { return }
+                if self.setup {
+                    let b = self.boxes();
+                    if let Some(i) = [3, 1, 2, 0].into_iter().find(|i| inside((x, y), b[*i])) { self.grab = Some((id, i, self.drive.at[i].0 - x, self.drive.at[i].1 - y)); self.buzz = true }
+                } else if self.drive.touch && self.spin.is_none() && far < 185.0 { self.spin = Some((id, angle)) }
+            }
+            1 => {
+                let Some(f) = self.fingers.get_mut(&id) else { return };
+                f.x = x; f.y = y;
+                f.moved |= (x - f.x0).hypot(y - f.y0) > 10.0;
+                if let Some((g, i, dx, dy)) = self.grab { if g == id {
+                    let b = self.boxes()[i];
+                    self.drive.at[i] = ((x + dx).clamp(b.2 / 2.0, W - b.2 / 2.0), (y + dy).clamp((TOP + b.3 / 2.0).min(H - b.3 / 2.0), H - b.3 / 2.0));
+                } }
+                if let Some((s, was)) = self.spin { if s == id && far > 30.0 {
+                    let d = (angle - was + 540.0).rem_euclid(360.0) - 180.0;
+                    self.turned = (self.turned + d).clamp(-self.lock(), self.lock());
+                    self.spin = Some((id, angle));
+                } }
+            }
+            _ => {
+                let Some(f) = self.fingers.remove(&id) else { return };
+                if self.spin.is_some_and(|s| s.0 == id) { self.spin = None }
+                if self.grab.is_some_and(|g| g.0 == id) { self.grab = None; keep::set_drive(&self.drive) }
+                if !f.moved && f.y0 < TOP {
+                    self.buzz = true;
+                    let d = &mut self.drive;
+                    if self.setup {
+                        match SETUP.iter().position(|k| x >= k.0 && x < k.0 + k.1) {
+                            Some(0) => d.touch = !d.touch,
+                            Some(1) => { d.hand = !d.hand; let home = Drive::default().at; d.at[3] = home[3]; d.at[1] = if d.hand { (home[1].0, 350.0) } else { home[1] } }
+                            Some(2) => d.range = RANGES[(RANGES.iter().position(|r| *r == d.range).unwrap_or(1) + RANGES.len() - 1) % RANGES.len()],
+                            Some(3) => d.wasd = !d.wasd,
+                            Some(4) => *d = Drive::default(),
+                            Some(_) => self.setup = false,
+                            None => {}
+                        }
+                        keep::set_drive(&self.drive);
+                    } else if x > W - 170.0 { self.setup = true; self.spin = None }
+                    else if x > 300.0 && !d.touch { self.centre = self.angle() }
+                }
+            }
+        }
+        self.wheel()
+    }
+
+    // -------------------------------------------------------------- air mouse: the phone upright, 480 wide and 854 high
+    fn fly(&mut self, on: bool) {
+        if on == self.air { return }
+        for (i, c) in std::mem::take(&mut self.click).iter().enumerate() { if c.is_some() { self.say(format!("button\t{i}\t0")) } }
+        self.air = on; self.buzz = true; self.fingers.clear(); self.flat = None; self.aim = Default::default(); self.recent.clear(); self.rest = (0.0, 0.0); self.scroll = 0.0;
+        self.lean = keep::tilting();
+        self.ime |= if on { 2048 } else { 4096 };
+    }
+    fn air_touch(&mut self, kind: i32, id: i32, x: f32, y: f32) {
+        let now = Instant::now();
+        match kind {
+            0 => {
+                self.fingers.insert(id, Finger { x, y, x0: x, y0: y, at: now, last: now, speed: 0.0, moving: false, moved: false });
+                let i = (x > 240.0) as usize;
+                if y > PAD_Y.1 && self.click[i].is_none() {
+                    let (x, y) = self.recent.drain(..).filter(|r| r.0.elapsed() < Duration::from_millis(120)).fold((0.0, 0.0), |s: (f32, f32), r| (s.0 + r.1, s.1 + r.2));
+                    if x.hypot(y) < 40.0 { self.rest.0 -= x; self.rest.1 -= y; self.point() }
+                    self.nudge = (0.0, 0.0); self.haul = false;
+                    self.click[i] = Some(id); self.clicked = now; self.buzz = true; self.say(format!("button\t{i}\t1"))
+                }
+            }
+            1 => {
+                let n = self.fingers.values().filter(|f| f.y0 >= PAD_Y.0 && f.y0 <= PAD_Y.1).count().max(1);
+                let Some(f) = self.fingers.get_mut(&id) else { return };
+                let dy = y - f.y;
+                f.x = x; f.y = y;
+                f.moved |= (x - f.x0).hypot(y - f.y0) > 10.0;
+                if f.y0 >= PAD_Y.0 && f.y0 <= PAD_Y.1 { self.scroll += dy * 3.2 / n as f32; self.point() }
+            }
+            2 => {
+                let Some(f) = self.fingers.remove(&id) else { return };
+                if let Some(i) = self.click.iter().position(|c| *c == Some(id)) { self.click[i] = None; self.say(format!("button\t{i}\t0")) }
+                else if f.y0 < PAD_Y.0 && !f.moved { if x < 100.0 { self.fly(false) } else if x > 300.0 { self.lean = !self.lean; self.flat = None; self.aim = Default::default(); self.buzz = true; keep::set_tilting(self.lean) } }
+            }
+            _ => { self.fly(false); self.fly(true) }
+        }
+    }
+    /// The pointer rests while a finger is on the scroll area, and for a moment as a button goes down, so clicks land.
+    fn steady(&self) -> bool { self.clicked.elapsed() < Duration::from_millis(180) || self.fingers.values().any(|f| f.y0 >= PAD_Y.0 && f.y0 <= PAD_Y.1) }
+
+    /// Pointing: `side` is the compass, otherwise gravity.
+    fn pointing(&mut self, side: bool, v: [f32; 3]) {
+        if !self.air || !self.open || self.lean || RINGING.load(Relaxed) { return }
+        let now = Instant::now();
+        let dt = now.duration_since(std::mem::replace(&mut self.sensed[side as usize], now)).as_secs_f32().clamp(0.004, 0.05);
+        let (x, y) = if side { (self.aim.compass(v, dt), 0.0) } else { (0.0, self.aim.gravity(v, dt)) };
+        self.awake = now;
+        if self.steady() || x == 0.0 && y == 0.0 { return }
+        if self.click.iter().any(|c| c.is_some()) && !self.haul {       // a click must land where it was aimed; only a real move drags
+            self.nudge.0 += x; self.nudge.1 += y;
+            if self.nudge.0.hypot(self.nudge.1) < 14.0 { return }
+            self.haul = true;
+        }
+        self.recent.retain(|r| r.0.elapsed() < Duration::from_millis(120));
+        self.recent.push((now, x, y));
+        self.rest.0 += x; self.rest.1 += y;
+        self.point();
+    }
+    /// Leaning: the further it leans from how it was held at first, the faster the pointer goes.
+    fn leaning(&mut self) {
+        let dt = self.felt.elapsed().as_secs_f32().min(0.05);
+        if !self.lean || RINGING.load(Relaxed) { return }
+        self.felt = Instant::now();
+        let flat = *self.flat.get_or_insert(self.up[1]);
+        self.awake = Instant::now();
+        if self.steady() { return }
+        let v = |a: f32| (a.abs() - 0.07).max(0.0).powf(1.4) * a.signum() * 2600.0 * dt;
+        self.rest.0 += v(-self.up[0] / 9.8); self.rest.1 += v((flat - self.up[1]) / 9.8);
+        self.point();
+    }
+    fn air_screen(&mut self, m: &Model) {
+        let (wall, deep) = (ROOMS[self.room].wall, mix(ROOMS[self.room].wall, INK, 0.72));
+        let g = &mut self.g;
+        g.rect(0.0, 0.0, W, H, wall);
+        g.upright = true;
+        g.rect(12.0, 10.0, 80.0, 70.0, deep); house::arrow(g, 52.0, 45.0, "◀", 1.6, CREAM);
+        g.text(108.0, 58.0, 38, "Air mouse", deep);
+        house::key(g, 322.0, 146.0, if self.lean { "Lean" } else { "Point" }, deep, CREAM);
+        g.rect(12.0, PAD_Y.0, 456.0, PAD_Y.1 - PAD_Y.0 - 8.0, INK);
+        for i in 0..7 { for j in 0..7 { g.rect(46.0 + i as f32 * 64.0, PAD_Y.0 + 38.0 + j as f32 * 64.0, 3.0, 3.0, 0x3A3843) } }
+        let held = self.fingers.values().any(|f| f.y0 >= PAD_Y.0 && f.y0 <= PAD_Y.1);
+        let lines: [&str; 3] = if !m.online || m.away { ["The laptop isn't connected.", "Both must be on the same Wi-Fi.", ""] } else if held { ["", "Pointer held still", ""] }
+            else if self.lean { ["Lean the phone to move the pointer.", "Swipe here to scroll.", "Touch here to hold it still."] } else if self.sure < 2 { ["The compass needs a moment.", "Draw a big 8 in the air with the phone,", "away from magnets and speakers."] } else { ["Point the phone to move the pointer.", "Swipe here to scroll.", "Touch here to hold it still."] };
+        for (i, s) in lines.iter().enumerate() { let w = g.width(s, 26); g.text(240.0 - w / 2.0, 300.0 + i as f32 * 36.0, 26, s, if m.online { DIM } else { RED }); }
+        for (i, s) in ["Left", "Right"].iter().enumerate() {
+            let x = 12.0 + i as f32 * 232.0;
+            let on = self.click[i].is_some();
+            g.rect(x, PAD_Y.1, 224.0, 276.0, if on { AMBER } else { deep });
+            let w = g.width(s, 46); g.text(x + 112.0 - w / 2.0, 720.0, 46, s, if on { INK } else { CREAM });
+        }
+        g.upright = false;
     }
 
     fn inside(&mut self, m: &Model, dt: f32) {
+        if self.air { return self.air_screen(m) }
         let room = &ROOMS[self.room];
         let deep = mix(room.wall, INK, 0.72);
         let held = self.held();
         let ready = m.fresh;
+        let (boxes, on) = (self.boxes(), self.pedals());
+        let shown = self.steer * if self.drive.touch { self.lock() } else { 90.0 };
         let g = &mut self.g;
         // the way home: a small house, big enough to hit without looking
         let hot = self.fingers.values().any(|f| inside((f.x, f.y), HOME));
         g.rect(HOME.0, HOME.1, HOME.2, HOME.3, if hot { mix(deep, CREAM, 0.25) } else { deep });
         house::icon_home(g, HOME.0 + 20.0, HOME.1 + 16.0, CREAM);
-        if !(self.keys && room.kind == Room::Desk) { g.text(106.0, 58.0, 42, match &self.writing { Some((Some(n), _)) if n == "*note" => "New note", Some((Some(_), _)) => "Change to-do", Some(_) => "New to-do", _ if self.answer => "Pip says", _ if self.reading => "Your briefing", _ => room.name }, deep); }
+        if !(self.keys && room.kind == Room::Desk || self.setup && room.kind == Room::Garage) { g.text(106.0, 58.0, 42, match &self.writing { Some((Some(n), _)) if n == "*note" => "New note", Some((Some(_), _)) => "Change to-do", Some(_) => "New to-do", _ if self.answer => "Pip says", _ if self.reading => "Your briefing", _ if self.ear => "Sound", _ => room.name }, deep); }
         if ready && self.writing.is_none() && !matches!(room.kind, Room::Desk | Room::Garage) { self.bubble = Some(house::bubble(g, (W - LEFT - 150.0, 80.0), 0.0, "Your briefing is ready")); self.bubble_opens = true; }
 
         match room.kind {
@@ -758,7 +1105,7 @@ impl App {
                 } else if self.slides.is_some() {
                     house::key(g, SPEAK_AT, 120.0, "Start", deep, CREAM); house::key(g, SLIDES_AT, 120.0, "Black", deep, CREAM); house::key(g, KEYS_AT, W - LEFT - KEYS_AT, "Done", CREAM, INK);
                 } else {
-                    house::key(g, SPEAK_AT, 120.0, "Speak", if self.listen == 2 { AMBER } else { deep }, if self.listen == 2 { INK } else { CREAM });
+                    house::key(g, AIR_AT, 120.0, "Air", deep, CREAM); house::key(g, SPEAK_AT, 120.0, "Speak", deep, CREAM);
                     house::key(g, SLIDES_AT, 120.0, "Slides", deep, CREAM); house::key(g, KEYS_AT, W - LEFT - KEYS_AT, "Keyboard", deep, CREAM);
                 }
                 if let Some(t) = self.slides {
@@ -781,10 +1128,7 @@ impl App {
                     g.recta(t.0 - s / 2.0, t.1 - s / 2.0, s, s, if t.2 > 0.8 { CREAM } else { AMBER }, t.2.clamp(0.0, 1.0) * 0.8);
                 }
                 self.trail.retain(|t| t.2 > 0.0);
-                if self.listen == 2 {
-                    let s = if self.heard.is_empty() { "Listening. It types where your cursor is." } else { &self.heard };
-                    let w = g.width(s, 28); g.text((W - w) / 2.0, 280.0, 28, s, AMBER);
-                } else if self.fingers.is_empty() && self.trail.is_empty() && !self.keys {
+                if self.fingers.is_empty() && self.trail.is_empty() && !self.keys {
                     let c = if m.online && !m.away { DIM } else { RED };
                     for (i, s) in (if m.away { ["The trackpad only works at home,", "on the same Wi-Fi as the laptop."] } else if m.online { ["Tap to click. Two fingers to scroll.", "Two-finger tap to right-click. Double-tap and hold to drag."] } else { ["The laptop isn't connected.", "It must be awake, on the same Wi-Fi."] }).iter().enumerate() {
                         let w = g.width(s, 24);
@@ -793,16 +1137,18 @@ impl App {
                 }
             }
             Room::Garage => {
-                let (gas, brake) = { let on = |right: bool| self.fingers.values().any(|f| f.y > TOP && (f.x > W / 2.0) == right); (on(true), on(false)) };
-                for (x, y, s) in [(330.0, 50.0, "Centre the wheel"), (W - 178.0, 50.0, if self.wasd { "Keys: WASD" } else { "Keys: arrows" })] {
-                    let w = g.width(s, 26);
-                    g.rect(x - 14.0, 12.0, w + 28.0, 60.0, deep);
-                    g.text(x, y, 26, s, CREAM);
+                let d = &self.drive;
+                if self.setup {
+                    let names = [if d.touch { "By touch" } else { "By tilt" }, if d.hand { "Handbrake on" } else { "Handbrake off" }, &format!("Turn {}°", d.range), if d.wasd { "WASD" } else { "Arrows" }, "Reset", "Done"];
+                    for (k, n) in SETUP.iter().zip(names) { house::key(g, k.0, k.1, n, if n == "Done" { CREAM } else { deep }, if n == "Done" { INK } else { CREAM }) }
+                } else {
+                    if !d.touch { house::key(g, 300.0, 200.0, "Centre the wheel", deep, CREAM) }
+                    house::key(g, W - 158.0, 146.0, "Set up", deep, CREAM);
                 }
-                house::pedal(g, 40.0, "BRAKE", RED, brake, deep);
-                house::pedal(g, W - 200.0, "GO", GREEN, gas, deep);
-                house::wheel(g, W / 2.0, 282.0, 158.0, self.steer * 90.0, deep);
-                if !m.online || m.away || !held { let s = if m.away { "Steering only works at home" } else if m.online { "Hold the phone up to steer" } else { "The laptop isn't connected" }; let w = g.width(s, 26); g.text((W - w) / 2.0, 470.0, 26, s, deep); }
+                house::wheel(g, d.at[0].0, d.at[0].1, 158.0, shown, deep);
+                for (i, n, c) in [(1, "BRAKE", RED), (2, "GO", GREEN), (3, "HANDBRAKE", AMBER)] { if boxes[i].2 > 0.0 { house::pedal(g, boxes[i], n, c, on[i], deep); } }
+                let s = if self.setup { "Drag anything where you want it. A smaller turn is more sensitive." } else if m.away { "Steering only works at home" } else if !m.online { "The laptop isn't connected" } else if !held && !d.touch { "Hold the phone up to steer" } else { "" };
+                let w = g.width(s, 26); g.text((W - w) / 2.0, 470.0, 26, s, deep);
             }
             _ => {
                 let (lines, pages) = self.lines(m);
@@ -867,7 +1213,7 @@ pub extern "C" fn Java_com_deskpip_phone_Core_init(_: *mut c_void, _: *mut c_voi
     *slot = Some(App {
         g, model, tx, still: still != 0, size, time: 0.0, last: now, awake: now, room: 0, open: false, zoom: 0.0, board: Board::new(), acts: vec![], page: 0,
         pip: house::Pip::new(), fingers: HashMap::new(), pressed: None, buzz: false, rest: (0.0, 0.0), scroll: 0.0, most: 0, drag: false, tapped: None,
-        trail: vec![], grav: (9.8, 0.0), centre: 0.0, steer: 0.0, wasd: false, sent: now, keys: false, mods: 0, ime: 0, reading: false, writing: None, asked: None, bubble: None, bubble_opens: false, nap: 0, listen: 0, heard: String::new(), wispr: None, wispr_on: false, inbox: String::new(), reply: String::new(), reply_at: None, answer: false, toast: None, clip: String::new(), clip_seen: String::new(), slides: None, call: None, call_hidden: None, dim: false, deaf: false, down: None, flipped: false, flip_began: false, flip_on: false, focus_on: false, born: now,
+        trail: vec![], grav: (9.8, 0.0), centre: 0.0, steer: 0.0, drive: keep::drive(), setup: false, grab: None, spin: None, turned: 0.0, sent: now, air: false, lean: false, up: [0.0, 0.0, 9.8], flat: None, aim: Default::default(), sensed: [now; 2], sure: 3, recent: vec![], nudge: (0.0, 0.0), haul: false, felt: now, click: [None; 2], clicked: now, ear: false, trouble: None, wants: None, look: None, keys: false, mods: 0, ime: 0, reading: false, writing: None, asked: None, bubble: None, bubble_opens: false, nap: 0, talk: None, heard: String::new(), wave: vec![], inbox: String::new(), reply: String::new(), answer: false, toast: None, clip: String::new(), clip_seen: String::new(), slides: None, call: None, call_hidden: None, dim: false, deaf: false, down: None, flipped: false, flip_began: false, flip_on: false, focus_on: false, born: now,
     });
 }
 #[no_mangle]
@@ -898,18 +1244,35 @@ pub extern "C" fn Java_com_deskpip_phone_Core_clip(_: *mut c_void, _: *mut c_voi
 pub extern "C" fn Java_com_deskpip_phone_Core_text(_: *mut c_void, _: *mut c_void, what: i32, c: i32) { if let Some(a) = APP.lock().unwrap().as_mut() { a.receive(what, char::from_u32(c as u32)) } }
 #[no_mangle]
 pub extern "C" fn Java_com_deskpip_phone_Core_back(_: *mut c_void, _: *mut c_void) -> u8 {
-    APP.lock().unwrap().as_mut().map_or(0, |a| { let was = a.open; if was { a.leave() } was as u8 })
+    APP.lock().unwrap().as_mut().map_or(0, |a| { let was = a.open || a.talk.is_some(); if a.talk.is_some() { a.cancel() } else if a.air { a.fly(false) } else if was { a.leave() } was as u8 })
 }
+type Env = *mut *const [*const c_void; 232];
+/// The memory behind a direct ByteBuffer. JNI's function table: 230 is GetDirectBufferAddress, 231 GetDirectBufferCapacity.
+unsafe fn buffer<'a>(env: Env, buf: *mut c_void) -> Option<&'a mut [u8]> {
+    let address: extern "C" fn(Env, *mut c_void) -> *mut u8 = std::mem::transmute((**env)[230]);
+    let capacity: extern "C" fn(Env, *mut c_void) -> i64 = std::mem::transmute((**env)[231]);
+    let (at, n) = (address(env, buf), capacity(env, buf));
+    (!at.is_null() && n > 0).then(|| std::slice::from_raw_parts_mut(at, n as usize))
+}
+fn lent() -> bool { let m = wire().0.lock().unwrap(); m.online && m.earmic }
+#[no_mangle]
+pub extern "C" fn Java_com_deskpip_phone_Core_lent(_: *mut c_void, _: *mut c_void) -> u8 { lent() as u8 }
+#[no_mangle]
+pub extern "C" fn Java_com_deskpip_phone_Core_play(env: Env, _: *mut c_void, buf: *mut c_void) -> i32 { unsafe { buffer(env, buf) }.map_or(0, |b| sound::pull(b) as i32) }
+#[no_mangle]
+pub extern "C" fn Java_com_deskpip_phone_Core_turn(_: *mut c_void, _: *mut c_void, x: f32, y: f32, z: f32, sure: i32) {
+    if let Some(a) = APP.lock().unwrap().as_mut() { if a.sure != sure { a.sure = sure; a.aim.again() } a.pointing(true, [x, y, z]) }
+}
+#[no_mangle]
+pub extern "C" fn Java_com_deskpip_phone_Core_level(_: *mut c_void, _: *mut c_void, db: f32) { LEVEL.store((db.clamp(0.0, 10.0) * 10.0) as u32, Relaxed) }
+
 /// 16 kHz sound from Android's recorder, in a direct ByteBuffer.
 #[no_mangle]
-pub extern "C" fn Java_com_deskpip_phone_Core_sound(env: *mut *const [*const c_void; 232], _: *mut c_void, buf: *mut c_void, n: i32) {
-    // JNI's function table: 230 is GetDirectBufferAddress, 231 GetDirectBufferCapacity
-    let (at, room) = unsafe {
-        let address: extern "C" fn(*mut *const [*const c_void; 232], *mut c_void) -> *const u8 = std::mem::transmute((**env)[230]);
-        let capacity: extern "C" fn(*mut *const [*const c_void; 232], *mut c_void) -> i64 = std::mem::transmute((**env)[231]);
-        (address(env, buf), capacity(env, buf))
-    };
-    if at.is_null() || n <= 0 || n as i64 > room { return }
-    let line = format!("pcm\t{}", scan::base64(unsafe { std::slice::from_raw_parts(at, n as usize) }));
-    if let Some(a) = APP.lock().unwrap().as_ref() { if a.wispr.is_some() { a.say(line) } }
+pub extern "C" fn Java_com_deskpip_phone_Core_sound(env: Env, _: *mut c_void, buf: *mut c_void, n: i32) {
+    let whole = unsafe { buffer(env, buf) };
+    let Some(b) = whole.as_deref().and_then(|b| b.get(..n.max(0) as usize)).filter(|b| !b.is_empty()) else { return };
+    if !lent() && !APP.lock().unwrap().as_ref().is_some_and(|a| a.talk.as_ref().is_some_and(|t| t.wispr.is_some() && matches!(t.stage, Stage::Hear))) { return }
+    let peak = b.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs()).max().unwrap_or(0) as f32;
+    LEVEL.store((peak / 12000.0).sqrt().min(1.0).mul_add(100.0, 0.0) as u32, Relaxed);
+    let _ = wire().1.lock().unwrap().send(format!("pcm\t{}", scan::base64(b)));
 }

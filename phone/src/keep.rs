@@ -8,6 +8,18 @@ const FILE: &str = "/data/data/com.deskpip.phone/files/keep";
 pub const LONGEST: usize = 400;
 pub const NOTE: usize = 1500;
 
+/// How the Garage is set up. Places are centres: wheel, brake, go, handbrake.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Drive { pub touch: bool, pub hand: bool, pub wasd: bool, pub range: i32, pub at: [(f32, f32); 4] }
+impl Default for Drive { fn default() -> Drive { Drive { touch: false, hand: false, wasd: false, range: 34, at: [(427.0, 282.0), (120.0, 289.0), (734.0, 289.0), (120.0, 182.0)] } } }
+impl Drive {
+    fn text(&self) -> String { self.at.iter().fold(format!("{}\t{}\t{}\t{}", self.touch as i32, self.hand as i32, self.wasd as i32, self.range), |s, p| format!("{s}\t{}\t{}", p.0, p.1)) }
+    fn read(a: &[&str]) -> Option<Drive> {
+        let n: Vec<f32> = a.iter().map(|s| s.parse().ok().filter(|v: &f32| v.is_finite())).collect::<Option<_>>()?;
+        (n.len() == 12).then(|| Drive { touch: n[0] == 1.0, hand: n[1] == 1.0, wasd: n[2] == 1.0, range: (n[3] as i32).clamp(20, 60), at: std::array::from_fn(|i| (n[4 + i * 2].clamp(0.0, 854.0), n[5 + i * 2].clamp(0.0, 480.0))) })
+    }
+}
+
 struct Op { id: String, what: String, sent: Option<Instant> }
 
 pub struct Keep {
@@ -15,6 +27,7 @@ pub struct Keep {
     todos: Vec<Todo>, ops: Vec<Op>,
     brief_id: i32, seen: i32, brief: Vec<(char, String, String)>, read: Vec<String>,
     left: f32, full: f32, at: Instant, running: bool, active: bool, boot: String,
+    drive: Drive, tilt: bool,       // tilt: the air mouse follows leaning instead of pointing
     flip: bool,         // lying face down starts a focus session
 }
 
@@ -35,6 +48,10 @@ pub fn write(id: Option<&str>, text: &str) { change(|k| k.write(id, text)) }
 pub fn mail(uids: &str) { change(|k| { k.read.extend(uids.split(',').map(String::from)); k.queue("", format!("read\t{uids}")) }) }
 pub fn flip() { change(|k| k.flip = !k.flip) }
 pub fn note(text: &str) { change(|k| if !text.trim().is_empty() { let t: String = text.trim().chars().map(|c| if c.is_control() { ' ' } else { c }).take(NOTE).collect(); k.queue("", format!("note\t{t}")) }) }
+pub fn drive() -> Drive { with(|k| k.drive.clone()) }
+pub fn set_drive(d: &Drive) { change(|k| k.drive = d.clone()) }
+pub fn tilting() -> bool { with(|k| k.tilt) }
+pub fn set_tilting(t: bool) { change(|k| k.tilt = t) }
 pub fn timer() { change(|k| k.press()) }
 pub fn counting() -> bool { with(|k| k.running) }
 /// True once, when a focus session running here reaches zero.
@@ -66,7 +83,7 @@ fn date(t: i64) -> (String, String, f32) {
 
 impl Keep {
     fn load(t: &str) -> Keep {
-        let mut k = Keep { offset: None, todos: vec![], ops: vec![], brief_id: 0, seen: 0, brief: vec![], read: vec![], left: 1500.0, full: 1500.0, at: Instant::now(), running: false, active: false, boot: String::new(), flip: true };
+        let mut k = Keep { offset: None, todos: vec![], ops: vec![], brief_id: 0, seen: 0, brief: vec![], read: vec![], left: 1500.0, full: 1500.0, at: Instant::now(), running: false, active: false, boot: String::new(), drive: Drive::default(), tilt: false, flip: true };
         for l in t.lines() {
             let (head, rest) = l.split_once('\t').unwrap_or((l, ""));
             let a: Vec<&str> = rest.split('\t').collect();
@@ -79,6 +96,8 @@ impl Keep {
                     if k.left < -300.0 { k.running = false; k.active = false; k.left = k.full }
                     k.left = k.left.max(0.0);
                 }
+                ("drive", _) => k.drive = Drive::read(&a).unwrap_or_default(),
+                ("tilt", _) => k.tilt = rest == "1",
                 ("flip", _) => k.flip = rest == "1",
                 ("offset", _) => k.offset = rest.parse().ok(),
                 ("brief", 2) => { k.brief_id = a[0].parse().unwrap_or(0); k.seen = a[1].parse().unwrap_or(0) }
@@ -92,7 +111,7 @@ impl Keep {
         k
     }
     fn text(&self) -> String {
-        let mut s = format!("brief\t{}\t{}\nflip\t{}\n", self.brief_id, self.seen, self.flip as i32);
+        let mut s = format!("brief\t{}\t{}\nflip\t{}\ntilt\t{}\ndrive\t{}\n", self.brief_id, self.seen, self.flip as i32, self.tilt as i32, self.drive.text());
         s += &format!("focus\t{}\t{}\t{}\t{}\t{}\t{}\n", self.left(), self.full, self.running as i32, self.active as i32, unix(), self.boot);
         if let Some(o) = self.offset { s += &format!("offset\t{o}\n") }
         for b in &self.brief { s += &format!("b\t{}\t{}\t{}\n", b.0, b.1, b.2) }
@@ -249,6 +268,13 @@ mod tests {
         let b = back(600); assert!(b.running && b.active && (b.left() - 900.0).abs() < 3.0 && b.ops.len() == 1 && b.boot == "a");
         let b = back(1600); assert!(b.running && b.left() == 0.0);       // just ended: still announced
         let b = back(9000); assert!(!b.running && !b.active && b.left() == 1500.0);
+    }
+    #[test]
+    fn garage_is_remembered() {
+        let mut k = Keep::load("");
+        k.drive = Drive { touch: true, hand: true, range: 26, ..Default::default() }; k.drive.at[3] = (300.5, 200.0); k.tilt = true;
+        let b = Keep::load(&k.text()); assert!(b.drive == k.drive && b.tilt);
+        for bad in ["drive\tx", "drive\t1\t1", "drive\t0\t0\t0\t34\tNaN\t1\t1\t1\t1\t1\t1\t1"] { assert_eq!(Keep::load(bad).drive, Drive::default()) }
     }
     #[test]
     fn dates() {

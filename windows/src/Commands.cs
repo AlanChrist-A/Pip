@@ -189,6 +189,8 @@ namespace DeskPip
             // ---------- v5.1: personal brain (Obsidian), workspaces, planner, wind-down
             if ((m = M(s, @"(?:remember|note down|make a note|save a note|jot down|take a note)(?: that| this| of)?[,: ]+(.+)")).Success)
             { st.Kind = Kind.Remember; st.Query = m.Groups[1].Value; return st; }
+            if ((m = M(s, @"(?:what|which|show(?: me)?|list|tell me)(?: are| all)?(?: the| my)? notes? (?:did i|have i|i|i've|that i)? ?(?:add|added|make|made|write|wrote|written|take|took|taken|create|created|save|saved|change|changed)(?: to| in)?(?: my)?(?: obsidian)? ?(today|yesterday|this week)(?: to| in)?(?: my)?(?: obsidian| notes| vault)?")).Success)
+            { st.Kind = Kind.Recall; st.Target = m.Groups[1].Value.ToLowerInvariant(); st.Query = s; return st; }
             if ((m = M(s, @"(?:what do you remember about|what did i (?:say|note|save|write|tell you) about|recall|search my notes for|check my notes for|look in my notes for|ask my notes(?: about)?|find in my notes|what do my notes say about|what was that) (.+)")).Success
              || (m = M(s, @"(?:in|from) my notes[, ]+(.+)")).Success || (m = M(s, @"find (.+) in my notes")).Success)
             { st.Kind = Kind.Recall; st.Query = m.Groups[1].Value; return st; }
@@ -201,7 +203,7 @@ namespace DeskPip
             { st.Kind = Kind.FocusMusicOk; return st; }
             if (M(s, @"what should i (?:do|work on|focus on|start(?: with)?|be doing)(?: now| next| today| tonight| first| right now)?|plan my (?:day|evening|night|morning|afternoon|week)|help me plan(?: my (?:day|evening|night))?|what'?s next(?: for me)?|what do i do (?:now|next)").Success)
             { st.Kind = Kind.Plan; st.Query = s; return st; }
-            if (M(s, @"wrap up(?: my| the)?(?: day)?|wind down|end (?:of )?(?:my |the )?day(?: recap)?|(?:day|daily) recap|recap my day|how was my day|close out (?:my|the) day|shut ?down routine").Success)
+            if (M(s, @"w?rap(?:ped)? up(?: my| the)?(?: day)?|wind down|end (?:of )?(?:my |the )?day(?: recap)?|(?:day|daily) recap|recap my day|how was my day|close out (?:my|the) day|shut ?down routine").Success)
             { st.Kind = Kind.WindDown; return st; }
             // ---------- the phone companion
             if (M(s, @"(?:find|ring|where(?:'s| is)) (?:my )?(?:phone|vivo)").Success) { st.Kind = Kind.FindPhone; return st; }

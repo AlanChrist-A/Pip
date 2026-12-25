@@ -2,7 +2,7 @@
 <h1 align="center">Pip</h1>
 <p align="center">A tiny robot that lives in your Windows taskbar, takes commands, and turns an old Android phone into his house.</p>
 
-![Pip's house on the phone: a cutaway with a workshop, study, post room, garage, den and trackpad room](docs/images/house.png)
+![Pip's house on the phone: a cutaway with a workshop, study, inbox, garage, den and trackpad room](docs/images/house.png)
 
 Pip has two halves. Either the laptop app works alone, or you add the phone.
 
@@ -26,10 +26,11 @@ Every name and message in these pictures is invented.
 - **Private things stay private:** mail and screen text go only to a small model on your own laptop.
 
 **On the phone**
-- **Workshop:** which Claude Code sessions are working, waiting for you or done. The phone buzzes when one needs you.
-- **Study, Den, Post room:** to-dos, focus timer, music and briefings.
-- **Trackpad and Garage:** mouse, keyboard, slide remote and tilt steering.
-- **Hold Pip to talk.** Scan a page to the laptop. Answer a call. Say "find vivo" and it rings.
+- **Workshop:** what the laptop is busy with: Claude Code sessions, chats still answering, builds, downloads and local servers. The phone buzzes when Claude needs you.
+- **Study, Den, Inbox:** to-dos, focus timer, music and briefings.
+- **Sound:** move one app's sound, one browser tab, or a whole call to the phone and its earphones.
+- **Trackpad and Garage:** mouse, air mouse, keyboard, slide remote and a steering wheel you can rearrange.
+- **Tap Talk and speak.** Scan a page to the laptop. Answer a call. Say "find vivo" and it rings.
 - **Laptop off?** To-dos, notes, the timer and the last briefing keep working, and sync later.
 - **Away from home?** An optional Cloudflare relay carries the same encrypted link. It can't read what passes through.
 

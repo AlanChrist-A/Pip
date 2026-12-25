@@ -11,8 +11,6 @@ import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
-import android.media.AudioFormat;
-import android.media.AudioRecord;
 import android.media.MediaRecorder;
 import android.net.wifi.WifiManager;
 import android.opengl.GLSurfaceView;
@@ -29,7 +27,6 @@ import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
-import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
@@ -41,7 +38,7 @@ public final class Main extends Activity implements GLSurfaceView.Renderer, Sens
     private int width;
     private WifiManager.WifiLock wifi;
     private SpeechRecognizer mic;
-    private boolean dim;
+    private boolean dim, air;
     private Voice voice;
     // Always on while charging; on battery the phone's own screen timeout applies.
     private final BroadcastReceiver power = new BroadcastReceiver() { @Override public void onReceive(Context c, Intent i) {
@@ -111,6 +108,7 @@ public final class Main extends Activity implements GLSurfaceView.Renderer, Sens
         view.onResume();
         registerReceiver(power, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         sensors.registerListener(this, sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER), SensorManager.SENSOR_DELAY_FASTEST);
+        if (air) aim();
         wifi.acquire();        // no Wi-Fi naps while Pip is on screen
     }
 
@@ -119,8 +117,9 @@ public final class Main extends Activity implements GLSurfaceView.Renderer, Sens
         sensors.unregisterListener(this);
         wifi.release();
         keyboard(false);
-        if (mic != null) { mic.destroy(); mic = null; tell(4, ""); }
-        if (voice != null) { quiet(); tell(4, ""); }
+        if (mic != null) { mic.destroy(); mic = null; }
+        quiet();
+        tell(6, "");
         Core.typed();
         Core.touch(3, 0, 0, 0);
         view.onPause();
@@ -147,6 +146,8 @@ public final class Main extends Activity implements GLSurfaceView.Renderer, Sens
         view.post(new Runnable() { @Override public void run() { act(f, dark); } });
     }
 
+    private void aim() { sensors.registerListener(this, sensors.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD), SensorManager.SENSOR_DELAY_FASTEST); }
+
     private void act(int f, boolean dark) {
         WindowManager.LayoutParams p = getWindow().getAttributes();
         float want = dark ? 0.01f : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
@@ -166,7 +167,10 @@ public final class Main extends Activity implements GLSurfaceView.Renderer, Sens
         if ((f & 1024) != 0) quiet();
         if ((f & 512) != 0) send();
         if ((f & 64) != 0) listen();
-        if ((f & 128) != 0 && mic != null) mic.cancel();
+        if ((f & 128) != 0) { if (mic != null) mic.stopListening(); else tell(4, ""); }
+        if ((f & 8192) != 0 && mic != null) mic.cancel();
+        if ((f & 4096) != 0) { air = false; sensors.unregisterListener(this, sensors.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)); }
+        if ((f & 2048) != 0) { air = true; aim(); }
         if ((f & 256) != 0) startActivity(new Intent(this, Lens.class));
     }
 
@@ -176,35 +180,12 @@ public final class Main extends Activity implements GLSurfaceView.Renderer, Sens
         Core.text(what, -1);
     }
 
-    /** The microphone, sent to the laptop as it is heard. Nothing is kept on the phone. */
-    private static final class Voice extends Thread {
-        volatile boolean on = true;
-        @Override public void run() {
-            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
-            int min = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-            AudioRecord r = null;
-            boolean ok = false;
-            try {
-                r = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min * 2, 12800));
-                r.startRecording();
-                ByteBuffer b = ByteBuffer.allocateDirect(1280);       // 40 ms
-                for (int n; on && (n = r.read(b, 1280)) > 0; ok = true) Core.sound(b, n);
-            } catch (RuntimeException e) { /* told below */ }
-            if (r != null) r.release();
-            if (on && !ok) tell(4, "");
-        }
-    }
-    private void send() { quiet(); voice = new Voice(); voice.start(); }
-    private void quiet() {
-        if (voice == null) return;
-        voice.on = false;
-        try { voice.join(500); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-        voice = null;
-    }
+    private void send() { quiet(); voice = new Voice(MediaRecorder.AudioSource.VOICE_RECOGNITION, new Runnable() { @Override public void run() { tell(4, ""); } }); }
+    private void quiet() { if (voice != null) { voice.quit(); voice = null; } }
 
-    /** The phone's own speech service. It hears one sentence and stops by itself. */
+    /** The phone's own speech service. It stops after each sentence; Core starts it again until the user is done. */
     private void listen() {
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) { tell(4, ""); return; }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) { tell(5, ""); return; }
         if (mic == null) {
             mic = SpeechRecognizer.createSpeechRecognizer(this);
             mic.setRecognitionListener(new RecognitionListener() {
@@ -216,10 +197,13 @@ public final class Main extends Activity implements GLSurfaceView.Renderer, Sens
                 }
                 @Override public void onResults(Bundle b) { pass(2, b); }
                 @Override public void onPartialResults(Bundle b) { pass(3, b); }
-                @Override public void onError(int e) { tell(4, ""); }
+                @Override public void onError(int e) {
+                    boolean silence = e == SpeechRecognizer.ERROR_NO_MATCH || e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || e == SpeechRecognizer.ERROR_CLIENT;
+                    tell(silence || e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ? 4 : 5, "");
+                }
                 @Override public void onReadyForSpeech(Bundle b) { }
                 @Override public void onBeginningOfSpeech() { }
-                @Override public void onRmsChanged(float v) { }
+                @Override public void onRmsChanged(float v) { Core.level(v); }
                 @Override public void onBufferReceived(byte[] b) { }
                 @Override public void onEndOfSpeech() { }
                 @Override public void onEvent(int t, Bundle b) { }
@@ -232,6 +216,9 @@ public final class Main extends Activity implements GLSurfaceView.Renderer, Sens
                 .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true));
     }
 
-    @Override public void onSensorChanged(SensorEvent e) { Core.tilt(e.values[0], e.values[1], e.values[2]); }
+    @Override public void onSensorChanged(SensorEvent e) {
+        if (e.sensor.getType() == Sensor.TYPE_MAGNETIC_FIELD) Core.turn(e.values[0], e.values[1], e.values[2], e.accuracy);
+        else Core.tilt(e.values[0], e.values[1], e.values[2]);
+    }
     @Override public void onAccuracyChanged(Sensor s, int a) { }
 }

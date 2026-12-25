@@ -31,6 +31,7 @@ pub struct Gfx {
     atlas: Vec<u8>, pen: (usize, usize, usize), dirty: bool,
     pub cam: (f32, f32, f32),      // scale, then offset
     pub alpha: f32,
+    pub upright: bool,             // drawn for a phone held upright: 480 wide, 854 high
 }
 
 pub fn mix(a: u32, b: u32, t: f32) -> u32 {
@@ -82,7 +83,7 @@ impl Gfx {
             glEnable(0x0BE2); glBlendFunc(0x0302, 0x0303);
             glViewport(0, 0, w, h);
         }
-        Gfx { v: Vec::with_capacity(16384), fonts, glyphs: HashMap::new(), atlas, pen: (8, 0, 0), dirty: true, cam: (1.0, 0.0, 0.0), alpha: 1.0 }
+        Gfx { v: Vec::with_capacity(16384), fonts, glyphs: HashMap::new(), atlas, pen: (8, 0, 0), dirty: true, cam: (1.0, 0.0, 0.0), alpha: 1.0, upright: false }
     }
 
     /// Hands over the finished frame, so it can be drawn without holding up touches.
@@ -96,7 +97,7 @@ impl Gfx {
         if self.v.len() >= MAXQ * 4 { return }
         let (s, ox, oy) = self.cam;
         let col = [(c >> 16) as u8, (c >> 8) as u8, c as u8, (a * self.alpha * 255.0) as u8];
-        for i in 0..4 { self.v.push(V { x: p[i].0 * s + ox, y: p[i].1 * s + oy, u: t[i].0 / AT as f32, v: t[i].1 / AT as f32, c: col }) }
+        for i in 0..4 { let (x, y) = (p[i].0 * s + ox, p[i].1 * s + oy); let (x, y) = if self.upright { (y, H - x) } else { (x, y) }; self.v.push(V { x, y, u: t[i].0 / AT as f32, v: t[i].1 / AT as f32, c: col }) }
     }
     pub fn poly(&mut self, p: [(f32, f32); 4], c: u32, a: f32) { self.quad(p, [(2.0, 2.0); 4], c, a) }
     pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, c: u32) { self.recta(x, y, w, h, c, 1.0) }

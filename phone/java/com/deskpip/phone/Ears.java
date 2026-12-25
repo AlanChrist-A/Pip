@@ -7,14 +7,18 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.media.AudioFormat;
 import android.media.AudioManager;
+import android.media.AudioTrack;
 import android.media.MediaPlayer;
+import android.media.MediaRecorder;
 import android.media.RingtoneManager;
 import android.net.wifi.WifiManager;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.PowerManager;
 import android.os.Vibrator;
+import java.nio.ByteBuffer;
 
 /** Keeps the link open with the screen off, so "find vivo" and Claude's alerts still arrive. */
 public final class Ears extends Service {
@@ -28,6 +32,7 @@ public final class Ears extends Service {
     } };
     private final BroadcastReceiver power = new BroadcastReceiver() { @Override public void onReceive(Context c, Intent i) { soon(); } };
     private MediaPlayer bell;
+    private Voice voice;
     private int volume;
     private WifiManager.WifiLock wifi;
     private PowerManager.WakeLock cpu;
@@ -66,7 +71,8 @@ public final class Ears extends Service {
 
     private void event(int e) {
         soon();
-        if (e == 4) return;
+        if (e == 5) play();
+        if (e >= 4) { lend(Core.lent()); return; }
         Vibrator v = (Vibrator) getSystemService(VIBRATOR_SERVICE);
         if (e == 0) hush();
         else if (e == 1) ring(v);
@@ -74,6 +80,28 @@ public final class Ears extends Service {
             v.vibrate(e == 2 ? new long[] {0, 180, 120, 180} : new long[] {0, 90}, -1);
             if (e == 2) RingtoneManager.getRingtone(this, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)).play();
         }
+    }
+
+    // The laptop's sound. Android sends it to the earphones when they are plugged in, otherwise to the speaker.
+    private static void play() {
+        new Thread("sound") {
+            @Override public void run() {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
+                int min = AudioTrack.getMinBufferSize(48000, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT);
+                AudioTrack t = new AudioTrack(AudioManager.STREAM_MUSIC, 48000, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min, 15360), AudioTrack.MODE_STREAM);
+                ByteBuffer b = ByteBuffer.allocateDirect(3840);
+                t.play();
+                for (int n; (n = Core.play(b)) > 0; b.clear()) t.write(b, n, AudioTrack.WRITE_BLOCKING);
+                t.release();
+            }
+        }.start();
+    }
+
+    // This phone's microphone for a call on the laptop. "Communication" keeps the speaker's sound out of it.
+    private void lend(boolean on) {
+        if (on == (voice != null)) return;
+        if (on) voice = new Voice(MediaRecorder.AudioSource.VOICE_COMMUNICATION, new Runnable() { @Override public void run() { } });
+        else { voice.quit(); voice = null; }
     }
 
     private void ring(Vibrator v) {
@@ -106,5 +134,5 @@ public final class Ears extends Service {
 
     @Override public int onStartCommand(Intent i, int flags, int id) { return START_STICKY; }
     @Override public IBinder onBind(Intent i) { return null; }
-    @Override public void onDestroy() { hush(); unregisterReceiver(power); ui.removeCallbacks(settle); if (wifi.isHeld()) wifi.release(); if (cpu.isHeld()) cpu.release(); super.onDestroy(); }
+    @Override public void onDestroy() { hush(); lend(false); unregisterReceiver(power); ui.removeCallbacks(settle); if (wifi.isHeld()) wifi.release(); if (cpu.isHeld()) cpu.release(); super.onDestroy(); }
 }

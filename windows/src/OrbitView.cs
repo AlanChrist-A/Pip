@@ -133,6 +133,9 @@ namespace DeskPip
         // Moves everything one frame toward its target. Returns true while still moving.
         public bool Step(float openTarget)
         {
+            // By the clock, not by frame count: on a busy laptop frames are skipped instead of the menus closing slowly.
+            steps = wasMoving ? Math.Min(30f, stepClock.ElapsedMilliseconds / 16f) : 1f;
+            stepClock.Restart();
             bool moving = false;
             Open = Approach(Open, openTarget, openTarget > Open ? 0.22f : 0.3f, ref moving);
             for (int i = 0; i < 3; i++) Ang[i] = Approach(Ang[i], TargetAngle(i), 0.28f, ref moving);
@@ -146,15 +149,19 @@ namespace DeskPip
                 FlowAnim = t >= 1f ? flowTarget : flowFrom + (flowTarget - flowFrom) * e;
                 if (t < 1f) moving = true;
             }
-            return moving;
+            return wasMoving = moving;
         }
 
-        static float Approach(float v, float t, float k, ref bool moving)
+        readonly System.Diagnostics.Stopwatch stepClock = new System.Diagnostics.Stopwatch();
+        float steps = 1f;           // how many 16 ms steps have passed since the last frame
+        public bool wasMoving;
+
+        float Approach(float v, float t, float k, ref bool moving)
         {
             float d = t - v;
             if (Math.Abs(d) < 0.004f * Math.Max(1f, Math.Abs(t))) return t;
             moving = true;
-            return v + d * k;
+            return v + d * (1f - (float)Math.Pow(1f - k, steps));
         }
 
         public void Select(int i)
