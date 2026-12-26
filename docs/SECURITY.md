@@ -19,7 +19,7 @@ Free AI plans may use what you send to improve their models, so don't dictate an
 
 ## Where secrets are kept
 
-Keys, tokens, the Gmail app password, the phone pairing and the relay key are encrypted for your Windows account (DPAPI) in `%APPDATA%\DeskPip`. None of them belong in this repo, and `.gitignore` blocks the usual files.
+Keys, tokens, the Gmail app password, the phone pairing, the phone's PIN and the relay key are encrypted for your Windows account (DPAPI) in `%APPDATA%\DeskPip`. None of them belong in this repo, and `.gitignore` blocks the usual files.
 
 ## The link to the phone
 
@@ -28,6 +28,11 @@ Keys, tokens, the Gmail app password, the phone pairing and the relay key are en
 - **Allowed commands only:** the laptop acts on a fixed list and ignores everything else.
 - **Laptop locked:** no mouse, keyboard or buttons. To-dos, notes, scans and music keys still work.
 - **Away from home:** a shorter list. Never the mouse, keyboard, steering, sound, microphone, clipboard or screenshots.
+- **Claude Code:** the strongest thing the phone can do, because Claude can change files and run commands on the laptop. Claude Code always runs in its asking mode, and Pip passes each request to the phone without ever answering one itself. Reading files in the chat's folder, and anything you already allowed in Claude Code's own settings, happens without a question.
+  - The phone can pick only from chats and folders the laptop listed.
+  - Away from home, or with the laptop locked, it needs a PIN that is set on the laptop. It lasts 15 minutes after the last use. Five wrong tries shut it until the phone is used at home with the laptop unlocked. Before the PIN, the phone learns only whether Claude is working or waiting.
+  - Stopping a task never needs the PIN.
+  - At home with the laptop unlocked there is no PIN, because the phone can already use the mouse and keyboard there.
 - **Clipboard:** copied only when you tap, and never when a password manager has marked it private.
 - **Microphone:** on only after you tap Talk or Speak, hold Pip, or lend it to a call in the Den. Talking fills the screen until you end it. A lent microphone shows in the Den, works with the phone's screen off, and is taken back when the link drops.
 - **Sound:** one app's sound travels inside the same encrypted link. Neither side saves it.

@@ -25,7 +25,7 @@ With the cable still in, right-click Pip → **Settings → Pair phone over USB*
 
 The laptop calls the phone, so Windows needs no firewall change. The phone listens on port 47615.
 
-Some phones, vivo included, stop apps from starting after a restart. Allow Pip to autostart in the phone's own manager app, or open Pip once after each restart.
+Pip runs only while the phone's screen is on, to save its battery. It doesn't start by itself after a restart, so open it once.
 
 ## Optional: use it away from home
 

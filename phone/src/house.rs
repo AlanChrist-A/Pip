@@ -4,7 +4,7 @@ use crate::link::Model;
 use crate::{AMBER, CREAM, GREEN, INK, RED};
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Room { Workshop, Study, Post, Garage, Den, Desk, Roof }
+pub enum Room { Workshop, Study, Post, Garage, Den, Desk, Roof, Signals }
 pub struct Place { pub kind: Room, pub name: &'static str, pub at: (f32, f32, f32, f32), pub wall: u32 }
 
 const UP: f32 = 120.0;
@@ -15,7 +15,7 @@ const SHAFT: f32 = 283.0;
 const X: [f32; 3] = [20.0, 312.0, 580.0];
 const WID: [f32; 3] = [242.0, 258.0, 254.0];
 
-pub const ROOMS: [Place; 7] = [
+pub const ROOMS: [Place; 8] = [
     Place { kind: Room::Workshop, name: "Workshop", at: (X[0], UP, WID[0], RH), wall: 0xE9A23B },
     Place { kind: Room::Study, name: "Study", at: (X[1], UP, WID[1], RH), wall: 0x5FB8A5 },
     Place { kind: Room::Post, name: "Inbox", at: (X[2], UP, WID[2], RH), wall: 0xE8836B },
@@ -23,6 +23,7 @@ pub const ROOMS: [Place; 7] = [
     Place { kind: Room::Den, name: "Den", at: (X[1], LOW, WID[1], RH), wall: 0xB58BC4 },
     Place { kind: Room::Desk, name: "Trackpad", at: (X[2], LOW, WID[2], RH), wall: 0x9DBE6A },
     Place { kind: Room::Roof, name: "Roof", at: (0.0, 0.0, W, UP - 2.0), wall: 0x86B9DB },
+    Place { kind: Room::Signals, name: "Signal box", at: (0.0, H - 40.0, W, 40.0), wall: 0x8CC274 },
 ];
 
 pub fn agent_word(s: &str) -> (&'static str, u32) {
@@ -258,6 +259,7 @@ pub fn draw(g: &mut Gfx, m: &Model, pip: &Pip, t: f32) {
         let tw = g.width(&word, 23);
         g.text(x + w - 10.0 - tw, f + 23.0, 23, &word, col);
     }
+    if !m.signals.state.is_empty() && m.online { crate::signal::lawn(g, &m.signals, t) }
     draw_pip(g, pip, m, t);
 }
 
@@ -329,7 +331,7 @@ fn prop(g: &mut Gfx, k: Room, m: &Model, x: f32, f: f32, w: f32, t: f32, dark: u
             for (i, n) in [2, 4, 6, 8, 10, 6, 4].iter().enumerate() { g.rect(cx, cy + i as f32 * 3.0, *n as f32 * 1.5, 3.0, 0xFFFFFF) }
             ("mouse".into(), CREAM)
         }
-        Room::Roof => off(),
+        Room::Roof | Room::Signals => off(),
     }
 }
 
@@ -363,7 +365,7 @@ pub fn arrow(g: &mut Gfx, cx: f32, cy: f32, way: &str, k: f32, fg: u32) {
     g.poly([p(12.0, 0.0), p(-8.0, 13.0), p(-8.0, -13.0), p(12.0, 0.0)], fg, 1.0);
 }
 
-fn disc(g: &mut Gfx, x: f32, y: f32, r: f32, c: u32) {
+pub fn disc(g: &mut Gfx, x: f32, y: f32, r: f32, c: u32) {
     let n = (r / 2.0).ceil() as i32;
     for i in -n..n { let dy = (i as f32 + 0.5) * r / n as f32; let hw = (r * r - dy * dy).max(0.0).sqrt(); g.rect(x - hw, y + i as f32 * r / n as f32, hw * 2.0, r / n as f32 + 0.3, c) }
 }

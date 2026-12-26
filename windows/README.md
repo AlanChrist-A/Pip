@@ -28,14 +28,20 @@ An old Android phone becomes Pip's house, a second screen beside your laptop.
 
 - **Pair once:** install PipPhone, plug the phone in over USB, right-click Pip → Settings → **Pair phone over USB**. After that it's wireless. **Unpair phone** in the same place cancels the phone's key.
 - **Rooms:** Workshop (what the laptop is busy with), Study (to-dos, tap to tick), Den (focus timer, music), Inbox (message counts, "Brief me now"), Roof (laptop stats; lock, screenshot, mute), Trackpad, Garage (steering wheel).
-- **"Find vivo"** or **"find my phone"** makes it ring. Tap its screen to stop it.
-- The phone buzzes when Claude needs you or finishes.
+- **"Find vivo"** or **"find my phone"** makes it ring while its screen is on. Tap its screen to stop it. It can't ring with the screen off, because Pip is shut down there.
+- The phone buzzes when Claude needs you or finishes, while its screen is on.
 - **Keyboard:** in the Trackpad room, tap **Keyboard** to type on the laptop with the phone's own keyboard, plus Esc, Tab, Ctrl, Alt, Win and arrows.
 - **Briefings:** when one is ready, Pip says so on the phone. Tap the bubble to read it. Tap an email's **Mark read** to mark it read in Gmail.
 - **Laptop off:** to-dos (add, tick, hold to edit), the focus timer and the last briefing keep working. Changes wait on the phone and sync when the laptop is back, into Notion if you use it.
-- **Away from home:** the phone reaches the laptop through your own Cloudflare relay (Settings → *Reach my phone away from home*). You can see everything, change to-dos, run the timer and music, ask for a briefing and lock the laptop. Mouse, keyboard, steering and screenshots work at home only. The relay can't read what passes through it.
+- **Away from home:** the phone reaches the laptop through your own Cloudflare relay (Settings → *Reach my phone away from home*). You can see everything, change to-dos, run the timer and music, ask for a briefing, use Claude Code with your PIN, and lock the laptop. Mouse, keyboard, steering and screenshots work at home only. The relay can't read what passes through it.
 - While the laptop is locked, the phone still shows your to-dos and the last briefing, but can't use the mouse, keyboard or buttons. Music keys still work.
 - **Workshop:** Claude Code and Codex sessions, whether ChatGPT, Claude or Gemini is still answering, long builds and downloads, local servers with their port, and VS Code tunnels. A chat shows only while its tab is the one in front in its window.
+- **Claude Code from the phone (the signal box):** tap the railway under the house. The board lists the Claude Code chats on this laptop. Tap one to read Claude's last words, then **Speak** or **Type**. The last rows start a new chat in one of those folders. While Claude works, a train runs. When it needs permission, the signal turns red: read the request, then pull the lever down to allow or push it up to refuse. Pull the cord to stop. At the end you get a ticket with the time, steps and files changed.
+  - Sign in once on the laptop: open a terminal and run `claude auth login`.
+  - Away from home, or with the laptop locked, it asks for a PIN. Set it in right-click → Settings → **Set a PIN to use Claude away from home**. Five wrong tries shut it until you use it at home with the laptop unlocked.
+  - It runs one task at a time. A chat that is open on the laptop is continued as a copy. Claude Code still skips the question for reading files in that folder and for anything you already allowed in its own settings.
+  - The laptop must stay on with the lid closed: set Windows' lid action to *Do nothing*. Pip keeps it awake only while Claude works.
+  - Turn it all off in Settings → *Use Claude from my phone*.
 - **Bring sound here:** in the Den, tap **Sound** and choose an app. Its sound plays from the phone, through earphones if they are plugged in, and that app goes quiet on the laptop while everything else there carries on. **Microphone for calls** lends the phone's microphone to the call too (needs VB-CABLE, and the call app's microphone on its default choice). **Send back** returns both. Home Wi-Fi only. Two tabs of one browser count as one app, and a video's picture runs slightly ahead of its sound.
 - **One browser tab on the phone, the rest on the laptop** (Spotify there, Google Meet here): add Pip's small extension once. In Brave open `brave://extensions`, switch on **Developer mode**, choose **Load unpacked** and pick the `brave` folder next to `DeskPip.exe`. Pin its button. Click it once on a tab to allow that tab; after that the phone can take it and send it back by itself. The browser asks for that click again when the tab is reopened. Chrome and Edge should work the same way.
 - **Steering:** tilt the phone, or tap **Set up** to steer by touching the wheel, add a handbrake (Space), change how far it turns, switch between arrow keys and WASD, and drag every control where you want it.
@@ -46,9 +52,7 @@ An old Android phone becomes Pip's house, a second screen beside your laptop.
 - **Slides:** in the Trackpad room, **Slides** gives big Back and Next halves, Start, Black and a timer.
 - **Calls:** a call that Pip announces on the laptop also fills the phone, with Answer and Decline.
 - **Face down** starts the focus timer, and picking the phone up pauses it. Turn it off in the Den. After two idle minutes between 23:00 and 06:00 the phone becomes a dim clock.
-- A running focus timer carries on if the phone restarts. Pip also starts by himself after a restart, but vivo's phone manager blocks that until you allow Pip to autostart there; otherwise open the app once.
-- **vivo phones:** open Settings, find **Backstage power** (background power use) and allow Pip. Otherwise vivo closes Pip soon after the screen goes off, and sound and alerts stop.
-- **Battery:** while charging, the screen stays on and Pip always listens. On battery the screen follows the phone's own timeout, and the phone sleeps a minute after the laptop goes away. Alerts can then arrive late, so open Pip if you need him at once.
+- **Battery:** when the phone's screen goes off, Pip closes its connection after 5 seconds and nothing of it runs. Unlock the phone and Pip is back where you left it, if it was on screen. Until then the phone can't ring, buzz or show alerts. Three things you started keep going with the screen off: a focus timer, the laptop's sound, and a microphone lent to a call. While charging, the screen stays on for as long as Pip is showing. After a restart, open the app yourself.
 - Talking, clipboard, scans, slides, coding mode and answering calls work only on your home Wi-Fi.
 
 ## New in v5.1: Pip learns you (with Obsidian)

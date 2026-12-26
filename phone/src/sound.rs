@@ -31,6 +31,8 @@ pub fn push(line: &str) -> bool {
     !std::mem::replace(&mut q.on, true)
 }
 
+pub fn playing() -> bool { Q.lock().unwrap().on }
+
 /// Waits for sound and hands it over. 0 means it stopped, and the caller is done.
 pub fn pull(out: &mut [u8]) -> usize {
     let mut q = Q.lock().unwrap();

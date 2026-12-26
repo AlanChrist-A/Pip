@@ -29,6 +29,7 @@ pub struct Model {
     pub music: Option<(bool, String)>,
     pub brief_id: i32, pub brief: Vec<(char, String, String)>, pub read: Vec<String>, pub fresh: bool,
     pub now: i64, pub boot: String, pub did: Vec<String>, pub listed: bool, pub known: bool, pub flip: bool, pub wispr: bool, pub mic: bool,
+    pub signals: crate::signal::Signals,
     pub reply: String, pub thinking: bool, pub turn: i32,     // Pip's answer, whether more is coming, and to which question
     pub clip: Option<(String, Option<String>)>, pub call: Option<(String, String)>, pub got: Vec<String>, pub waiting: usize,
     pub post: Option<([i32; 4], String)>, pub ring: bool,
@@ -77,6 +78,14 @@ pub fn parse(block: &[String]) -> Model {
             "eartrouble" => m.eartrouble = n(1),
             "earclick" => m.earclick = (n(1), s(2)),
             "said" => m.said = (n(1), n(2)),
+            "box" => { let b = &mut m.signals; b.state = s(1); b.door = n(2); b.run = n(3); b.title = s(4); b.secs = n(5); b.steps = n(6); b.files = n(7); b.copy = n(8) == 1; b.id = s(9) }
+            "halt" => m.signals.halts.push(s(1)),
+            "word" => m.signals.word = unescape(&s(1)),
+            "ask" => m.signals.ask = Some(crate::signal::Ask { n: n(1), choice: s(2) == "q", title: s(3), detail: unescape(&s(4)), picks: vec![] }),
+            "pick" => if let Some(a) = &mut m.signals.ask { a.picks.push((s(1), s(2))) },
+            "line" => m.signals.lines.push(crate::signal::Line { id: s(1), title: s(2), project: s(3), mins: n(4), open: n(5) == 1 }),
+            "yard" => m.signals.yards.push((s(1), s(2))),
+            "last" => m.signals.last = (s(1), unescape(&s(2))),
             _ => {}
         }
     }
@@ -94,8 +103,10 @@ fn unescape(s: &str) -> String {
 /// What just changed that is worth a buzz: 1 ring, 2 Claude needs you, 3 Claude finished. (4 only says the link came or went.)
 pub fn news(old: &Model, new: &Model) -> Option<i32> {
     if new.ring { return Some(1) }
+    if let Some(e) = crate::signal::news(&old.signals, &new.signals) { return Some(e) }
     if !old.online { return None }          // reconnecting is not news
-    let turned = |s: &str| new.agents.iter().any(|a| a.state == s && a.mins < 2 && old.agents.iter().any(|b| b.id == a.id && b.name == a.name && b.state == "work"));
+    let turned = |s: &str| new.agents.iter().any(|a| a.state == s && a.mins < 2 && (a.id.is_empty() || !new.signals.id.starts_with(&a.id))     // the signal box tells that one
+         && old.agents.iter().any(|b| b.id == a.id && b.name == a.name && b.state == "work"));
     if new.call.is_some() && new.call != old.call { return Some(2) }
     if turned("wait") { Some(2) } else if turned("done") || (new.brief_id > old.brief_id && !new.brief.is_empty()) { Some(3) } else { None }
 }
@@ -137,27 +148,41 @@ impl ServerCertVerifier for Pinned {
 extern "C" { fn __android_log_write(level: i32, tag: *const std::ffi::c_char, text: *const std::ffi::c_char) -> i32; }
 pub fn log(s: &str) { if let Ok(t) = std::ffi::CString::new(s) { unsafe { __android_log_write(5, c"PipLink".as_ptr(), t.as_ptr()); } } }
 
+/// With the screen off nothing here may run: sockets close and every thread waits until the screen is back.
+static OFF: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
+pub fn power(on: bool) { *OFF.0.lock().unwrap() = !on; OFF.1.notify_all() }
+pub fn off() -> bool { *OFF.0.lock().unwrap() }
+fn rest() { drop(OFF.1.wait_while(OFF.0.lock().unwrap(), |off| *off)) }
+
 pub fn start(model: Arc<Mutex<Model>>, out: Receiver<String>, events: Sender<i32>) {
     std::thread::spawn(|| loop {
+        rest();
         if let Ok(u) = UdpSocket::bind(("0.0.0.0", PORT)) {
             let mut b = [0u8; 16];
-            while let Ok((n, from)) = u.recv_from(&mut b) {
-                if &b[..n] == b"PIP?" { let _ = u.send_to(b"PIP!", from); }
+            let _ = u.set_read_timeout(Some(Duration::from_secs(1)));
+            while !off() {
+                match u.recv_from(&mut b) {
+                    Ok((n, from)) => if &b[..n] == b"PIP?" { let _ = u.send_to(b"PIP!", from); },
+                    Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                    Err(_) => break,
+                }
             }
         }
-        std::thread::sleep(Duration::from_secs(2));
+        if !off() { std::thread::sleep(Duration::from_secs(2)) }
     });
     let (m, e) = (model.clone(), events.clone());
     std::thread::spawn(move || loop {
+        rest();
         std::thread::sleep(Duration::from_millis(500));
         if keep::finished() && !m.lock().unwrap().online { let _ = e.send(3); }       // with the laptop there, Pip says it
     });
     std::thread::spawn(move || loop {
+        rest();
         if let Ok(l) = TcpListener::bind(("0.0.0.0", PORT)) {
             let _ = l.set_nonblocking(true);
             let home = || match l.accept() { Ok((s, _)) => Some(s), _ => None };
             let (mut alone, mut wait, mut next) = (Instant::now(), 10, None);
-            loop {
+            while !off() {
                 let pair = pairing();
                 model.lock().unwrap().paired = pair.is_some();
                 if let Some(s) = next.take().or_else(home) {
@@ -174,7 +199,7 @@ pub fn start(model: Arc<Mutex<Model>>, out: Receiver<String>, events: Sender<i32
                 std::thread::sleep(Duration::from_millis(250));
             }
         }
-        std::thread::sleep(Duration::from_secs(2));
+        if !off() { std::thread::sleep(Duration::from_secs(2)) }
     });
 }
 
@@ -258,6 +283,7 @@ pub fn session<R: Road>(s: R, (token, cert): (String, Vec<u8>), model: &Mutex<Mo
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
             Err(e) => return Err(e.into()),
         }
+        if off() { return Err("screen off".into()) }
         if leave() { return Ok(()) }
         if heard.elapsed() > Duration::from_secs(12) { return Err("laptop went quiet".into()) }
     }

@@ -26,11 +26,12 @@ Every name and message in these pictures is invented.
 - **Private things stay private:** mail and screen text go only to a small model on your own laptop.
 
 **On the phone**
-- **Workshop:** what the laptop is busy with: Claude Code sessions, chats still answering, builds, downloads and local servers. The phone buzzes when Claude needs you.
+- **Workshop:** what the laptop is busy with: Claude Code sessions, chats still answering, builds, downloads and local servers. The phone buzzes when Claude needs you, while its screen is on.
+- **Signal box:** use Claude Code on the laptop from the phone. Claude is a train; when it needs permission it stops at a red signal, and you pull a lever to allow or refuse.
 - **Study, Den, Inbox:** to-dos, focus timer, music and briefings.
 - **Sound:** move one app's sound, one browser tab, or a whole call to the phone and its earphones.
 - **Trackpad and Garage:** mouse, air mouse, keyboard, slide remote and a steering wheel you can rearrange.
-- **Tap Talk and speak.** Scan a page to the laptop. Answer a call. Say "find vivo" and it rings.
+- **Tap Talk and speak.** Scan a page to the laptop. Answer a call. Say "find vivo" and it rings, if its screen is on.
 - **Laptop off?** To-dos, notes, the timer and the last briefing keep working, and sync later.
 - **Away from home?** An optional Cloudflare relay carries the same encrypted link. It can't read what passes through.
 

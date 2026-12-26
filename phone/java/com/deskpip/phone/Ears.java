@@ -20,17 +20,20 @@ import android.os.PowerManager;
 import android.os.Vibrator;
 import java.nio.ByteBuffer;
 
-/** Keeps the link open with the screen off, so "find vivo" and Claude's alerts still arrive. */
+/** Keeps the link open while the screen is on. With the screen off nothing of Pip runs, unless it is in use. */
 public final class Ears extends Service {
     private final Handler ui = new Handler();
     private final Runnable quiet = new Runnable() { @Override public void run() { hush(); } };
-    // On battery with nobody to talk to, the phone may sleep. Awake all night it lost 9% an hour.
+    // Listening with the screen off kept the phone awake and emptied the battery in a day. So the link closes and the
+    // threads stop; Main starts this again. Killing the process doesn't work: Android restarts the app in front at once.
     private final Runnable settle = new Runnable() { @Override public void run() {
-        Intent b = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-        boolean up = b == null || b.getIntExtra("plugged", 1) != 0 || Core.busy();
-        if (!up && cpu.isHeld()) { cpu.release(); wifi.release(); }
+        if (((PowerManager) getSystemService(POWER_SERVICE)).isInteractive()) return;       // SCREEN_OFF asks again
+        if (bell != null || Core.busy()) { ui.postDelayed(this, 20000); return; }
+        stopSelf();
     } };
     private final BroadcastReceiver power = new BroadcastReceiver() { @Override public void onReceive(Context c, Intent i) { soon(); } };
+    private static volatile Ears on;
+    private static Thread events;
     private MediaPlayer bell;
     private Voice voice;
     private int volume;
@@ -40,38 +43,43 @@ public final class Ears extends Service {
     @Override public void onCreate() {
         Intent open = new Intent(this, Main.class);
         startForeground(1, new Notification.Builder(this).setSmallIcon(getResources().getIdentifier("pip_small", "drawable", getPackageName()))
-                .setContentTitle("Pip is listening for your laptop").setPriority(Notification.PRIORITY_MIN)
+                .setContentTitle("Pip is on until the screen goes off").setPriority(Notification.PRIORITY_MIN)
                 .setContentIntent(PendingIntent.getActivity(this, 0, open, 0)).build());
         wifi = ((WifiManager) getSystemService(WIFI_SERVICE)).createWifiLock(WifiManager.WIFI_MODE_FULL, "pip");
         cpu = ((PowerManager) getSystemService(POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "pip");
         Core.listen();
-        IntentFilter f = new IntentFilter(Intent.ACTION_POWER_CONNECTED);
-        f.addAction(Intent.ACTION_POWER_DISCONNECTED);
-        f.addAction(Intent.ACTION_SCREEN_OFF);
-        registerReceiver(power, f);
+        cpu.acquire();          // for the five seconds below, and for sound with the screen off
+        wifi.acquire();
+        registerReceiver(power, new IntentFilter(Intent.ACTION_SCREEN_OFF));
         soon();
-        Thread t = new Thread("events") {
+        on = this;
+        if (events != null) return;
+        events = new Thread("events") {
             @Override public void run() {
                 while (true) {
                     final int e = Core.next();
-                    ui.post(new Runnable() { @Override public void run() { event(e); } });
+                    final Ears s = on;
+                    if (s != null) s.ui.post(new Runnable() { @Override public void run() { if (on == s) s.event(e); } });
                 }
             }
         };
-        t.setDaemon(true);
-        t.start();
+        events.setDaemon(true);
+        events.start();
     }
 
-    // Awake at once on any change; asleep again after a minute without a reason, so a short drop can reconnect.
     private void soon() {
         ui.removeCallbacks(settle);
-        if (!cpu.isHeld()) { cpu.acquire(); wifi.acquire(); }
-        ui.postDelayed(settle, 60000);
+        ui.postDelayed(settle, 5000);
     }
 
     private void event(int e) {
-        soon();
         if (e == 5) play();
+        // Bell codes from real signal boxes: 2 then 1 is "train out of section", 6 is "obstruction". One long stroke asks for attention.
+        if (e >= 8) {
+            ((Vibrator) getSystemService(VIBRATOR_SERVICE)).vibrate(e == 8 ? new long[] {0, 650} : e == 9 ? new long[] {0, 110, 110, 110, 420, 110} : new long[] {0, 90, 90, 90, 90, 90, 90, 90, 90, 90, 90, 90}, -1);
+            if (e == 8) RingtoneManager.getRingtone(this, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)).play();
+            return;
+        }
         if (e >= 4) { lend(Core.lent()); return; }
         Vibrator v = (Vibrator) getSystemService(VIBRATOR_SERVICE);
         if (e == 0) hush();
@@ -132,7 +140,7 @@ public final class Ears extends Service {
         Core.hushed();
     }
 
-    @Override public int onStartCommand(Intent i, int flags, int id) { return START_STICKY; }
+    @Override public int onStartCommand(Intent i, int flags, int id) { return START_NOT_STICKY; }
     @Override public IBinder onBind(Intent i) { return null; }
-    @Override public void onDestroy() { hush(); lend(false); unregisterReceiver(power); ui.removeCallbacks(settle); if (wifi.isHeld()) wifi.release(); if (cpu.isHeld()) cpu.release(); super.onDestroy(); }
+    @Override public void onDestroy() { on = null; Core.rest(); hush(); lend(false); unregisterReceiver(power); ui.removeCallbacks(settle); if (wifi.isHeld()) wifi.release(); if (cpu.isHeld()) cpu.release(); super.onDestroy(); }
 }

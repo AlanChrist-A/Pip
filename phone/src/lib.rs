@@ -7,6 +7,7 @@ mod link;
 mod scan;
 mod aim;
 mod sound;
+mod signal;
 
 use gfx::{mix, Gfx, H, W};
 use house::{Room, ROOMS};
@@ -114,7 +115,7 @@ impl Board {
 /// A voice message from the first word to the answer. Nothing ends it but the user, the laptop leaving, or two minutes.
 enum Stage { Hear, Finish(Instant), Send(Instant), Over(&'static str, String, u32, Instant) }
 struct Talk {
-    to: u8,                     // 1 to Pip, 2 to type on the laptop
+    to: u8,                     // 1 to Pip, 2 to type on the laptop, 3 to Claude
     at: Instant, stage: Stage,
     words: String,              // finished sentences from the phone's own speech service
     again: Option<Instant>,     // it stops after each sentence, so it is started again
@@ -177,6 +178,8 @@ pub struct App {
     ear: bool,
     trouble: Option<i32>, wants: Option<i32>,
     look: Option<Instant>,
+    // Claude on the laptop
+    sig: signal::Desk,
     // keyboard
     keys: bool,
     mods: u8,
@@ -242,7 +245,7 @@ impl App {
 
     fn enter(&mut self, room: usize) {
         self.room = room; self.reading = false; self.answer = false; self.ear = false; self.setup = false; self.open = true; self.page = 0; self.board = Board::new(); self.buzz = true;
-        self.look = None; self.spin = None; self.turned = 0.0; self.drive = keep::drive();
+        self.look = None; self.sig = Default::default(); self.spin = None; self.turned = 0.0; self.drive = keep::drive();
         self.centre = if self.held() { self.angle() } else { 0.0 }; self.steer = 0.0;
     }
     fn leave(&mut self) {
@@ -262,6 +265,7 @@ impl App {
     fn stop_writing(&mut self) { if self.writing.take().is_some() { self.ime = 4 } }
     fn save_writing(&mut self) {
         let Some((id, t)) = &self.writing else { return };
+        if id.as_deref() == Some("*claude") { let t = t.clone(); self.stop_writing(); return self.claude(&t) }
         if id.as_deref() == Some("*note") { keep::note(t); if !t.trim().is_empty() { self.toast("Note saved") } } else { keep::write(id.as_deref(), t) }
         self.stop_writing();
     }
@@ -270,7 +274,8 @@ impl App {
     /// Starts a voice message. It runs until the user taps Send or Throw away.
     fn listen(&mut self, to: u8) {
         self.buzz = true; self.heard.clear(); self.reply.clear(); self.wave.clear();
-        let (near, wispr, lent, said, turn) = { let m = self.model.lock().unwrap(); (m.online && !m.away && !m.locked, m.wispr, m.earmic, m.said.0, m.turn) };
+        let (near, wispr, lent, said, turn) = {        // for Claude the phone listens by itself: Wispr writes to Pip or the cursor only
+            let m = self.model.lock().unwrap(); (m.online && !m.away && !m.locked, m.wispr && to != 3, m.earmic, m.said.0, m.turn) };
         let now = Instant::now();
         self.talk = Some(Talk { to, at: now, stage: Stage::Hear, words: String::new(), again: None, wispr: (near && wispr).then_some(now), on: false, said, turn, busy: true });
         if lent && near { return self.over("Microphone in use", "A call on the laptop has it. Take it back in the Den.", AMBER) }
@@ -301,6 +306,7 @@ impl App {
         if text.is_empty() { return self.over("Nothing heard", "Nothing was sent. Try again, closer to the phone.", AMBER) }
         let near = { let m = self.model.lock().unwrap(); m.online && !m.away && !m.locked };
         self.heard = text.clone();
+        if to == 3 && self.model.lock().unwrap().online { self.talk = None; return self.claude(&text) }
         match (near, to) {
             (true, 2) => { self.say(format!("text\t{text} ")); self.over("Typed on the laptop", &text, GREEN) }
             (true, _) => { t.stage = Stage::Send(Instant::now()); self.say(format!("say\t{text}")) }
@@ -391,6 +397,12 @@ impl App {
             ["mail", uids] => keep::mail(uids),
             ["timer"] => keep::timer(),
             ["flip"] => keep::flip(),
+            ["line", id] => {
+                let m = self.model.lock().unwrap().clone();
+                self.sig.line = if id.starts_with('+') { m.signals.yards.iter().find(|y| id[1..] == y.0).map(|y| (id.into(), String::new(), y.1.clone(), false)) }
+                    else { m.signals.lines.iter().find(|l| l.id == id).map(|l| (id.into(), l.title.clone(), l.project.clone(), l.open)) };
+                self.sig.page = 0; self.look = None;
+            }
             ["sounds"] => { self.ear = true; self.page = 0; self.board = Board::new() }
             ["clipget"] => self.say("clip".into()),
             ["clipput"] => self.ime |= 16,
@@ -409,7 +421,7 @@ impl App {
     fn typed(&mut self, c: char) {
         self.awake = Instant::now();
         if let Some((id, t)) = &mut self.writing {
-            match c { '\u{8}' => { t.pop(); } '\n' => self.save_writing(), c if c.is_control() => {} c => if t.chars().count() < if id.as_deref() == Some("*note") { keep::NOTE } else { keep::LONGEST } - 1 { t.push(c) } }
+            match c { '\u{8}' => { t.pop(); } '\n' => self.save_writing(), c if c.is_control() => {} c => if t.chars().count() < if matches!(id.as_deref(), Some("*note" | "*claude")) { keep::NOTE } else { keep::LONGEST } - 1 { t.push(c) } }
             return
         }
         if !self.keys { return }
@@ -435,9 +447,9 @@ impl App {
         if let Some((id, t)) = &self.writing {
             let skip = (t.chars().count() + 1).saturating_sub(COLS);
             let shown: String = t.chars().skip(skip).chain(['_']).collect();
-            return (vec![if t.is_empty() { l(fit(if id.as_deref() == Some("*note") { "Type your note" } else { "Type your to-do" }, COLS), vec![(0, DIM)], None) } else { l(fit(&shown, COLS), vec![(0, CREAM)], None) }], 1)
+            return (vec![if t.is_empty() { l(fit(if id.as_deref() == Some("*note") { "Type your note" } else if id.as_deref() == Some("*claude") { "Type to Claude" } else { "Type your to-do" }, COLS), vec![(0, DIM)], None) } else { l(fit(&shown, COLS), vec![(0, CREAM)], None) }], 1)
         }
-        if !m.online && matches!(ROOMS[self.room].kind, Room::Workshop | Room::Roof) { return (note("Looking for your laptop", &if m.seen.is_empty() { "It must be awake and online".into() } else { format!("Last seen {}, awake and online", m.seen) }), 1) }
+        if !m.online && matches!(ROOMS[self.room].kind, Room::Workshop | Room::Roof | Room::Signals) { return (note("Looking for your laptop", &if m.seen.is_empty() { "It must be awake and online".into() } else { format!("Last seen {}, awake and online", m.seen) }), 1) }
         let all: Vec<Line> = match ROOMS[self.room].kind {
             Room::Workshop if m.agents.is_empty() && m.jobs.is_empty() => note("Nothing running", "Claude, Codex, chats, servers, builds"),
             Room::Workshop => m.agents.iter().map(|a| {
@@ -544,6 +556,21 @@ impl App {
                     }
                 }
             }
+            Room::Signals => {
+                let s = &m.signals;
+                match s.door {
+                    _ if s.state.is_empty() => note("Switched off on the laptop", "Pip, Settings, Use Claude from phone"),
+                    2 => note("Set a PIN on the laptop first", "Right-click Pip, then Settings"),
+                    3 => note("Too many wrong PINs", "Unlock the laptop at home to go on"),
+                    _ if s.lines.is_empty() => note("Looking for your chats", "Claude Code on the laptop"),
+                    _ => {
+                        let age = |n: i32| if n < 60 { format!("{n} MIN") } else if n < 1440 { format!("{} HR", n / 60) } else { format!("{} D", n / 1440) };
+                        let mut v: Vec<Line> = s.lines.iter().map(|k| l(format!("{} {:>7}", fit(&k.title, 28), if k.open { "OPEN".into() } else { age(k.mins) }), vec![(0, CREAM), (29, if k.open { AMBER } else { DIM })], Some(format!("line\t{}", k.id)))).collect();
+                        v.extend(s.yards.iter().map(|y| l(format!("{:<9}{}", "NEW CHAT", fit(&y.1, 27)), vec![(0, GREEN), (9, CREAM)], Some(format!("line\t+{}", y.0)))));
+                        v
+                    }
+                }
+            }
             Room::Desk | Room::Garage => vec![],
         };
         let pages = all.len().max(1).div_ceil(ROWS);
@@ -581,6 +608,10 @@ impl App {
         let r = ROOMS[self.room].kind;
         if self.open && self.air { return self.air_touch(kind, id, H - y, x) }
         if self.open && r == Room::Garage && kind != 3 && !inside(self.fingers.get(&id).map_or((x, y), |f| (f.x0, f.y0)), HOME) { return self.garage(kind, id, x, y) }
+        if self.open && r == Room::Signals {
+            if kind == 3 { self.sig.grab = None }
+            else if self.signals() != signal::View::Board && !inside(self.fingers.get(&id).map_or((x, y), |f| (f.x0, f.y0)), HOME) { return self.signal_touch(kind, id, x, y) }
+        }
         let pad = self.open && r == Room::Desk;
         if kind == 2 && self.bubble.is_some_and(|b| inside((x, y), b)) && self.fingers.get(&id).is_some_and(|f| !f.moved && inside((f.x0, f.y0), self.bubble.unwrap())) {
             self.fingers.clear(); self.pressed = None;
@@ -722,6 +753,10 @@ impl App {
         if m.online { self.trouble = Some(m.eartrouble); self.wants = Some(m.earclick.0) }
         let show = match ROOMS[self.room].kind { Room::Workshop => "shop", Room::Den => "den", _ => "" };
         if self.open && !show.is_empty() && m.online && !m.away && self.look.map_or(true, |t| t.elapsed() > Duration::from_secs(2)) { self.look = Some(Instant::now()); self.say(format!("look\t{show}")) }
+        if self.open && ROOMS[self.room].kind == Room::Signals && m.online && m.signals.door == 0 && self.look.map_or(true, |t| t.elapsed() > Duration::from_secs(4)) {
+            self.look = Some(Instant::now());
+            self.say(format!("box\tlook\t{}", self.sig.line.as_ref().map_or("", |l| &l.0)))
+        }
         if m.call.is_none() || !m.online { self.call_hidden = None }
         self.call = m.call.clone().filter(|c| m.online && self.call_hidden.as_ref() != Some(c)).map(|(a, b)| (a, b, m.away));
         if self.call.is_some() { self.awake = Instant::now(); self.dim = false; self.nap = 0; self.ringing_call(); return std::mem::take(&mut self.buzz) as i32 }
@@ -788,7 +823,7 @@ impl App {
             let skip = if end { rows.len().saturating_sub(n) } else { 0 };
             for (i, r) in rows.iter().skip(skip).take(n).enumerate() { mid(g, y + i as f32 * 36.0, 30, r, c) }
         };
-        g.text(30.0, 50.0, 30, if t.to == 1 { "To Pip" } else { "To the laptop, where the cursor is" }, DIM);
+        g.text(30.0, 50.0, 30, if t.to == 1 { "To Pip" } else if t.to == 3 { "To Claude" } else { "To the laptop, where the cursor is" }, DIM);
         match &t.stage {
             Stage::Hear => {
                 let s = t.at.elapsed().as_secs(); let s = format!("{}:{:02}", s / 60, s % 60);
@@ -849,7 +884,7 @@ impl App {
         let (dx, dy) = ((min * 0.7).sin() * 60.0, (min * 1.1).cos() * 40.0);
         let w = self.g.width(&m.clock, 130);
         self.g.text((W - w) / 2.0 + dx, 270.0 + dy, 130, &m.clock, 0x8A6420);
-        let s = match m.agents.first() { Some(a) if m.online && a.state == "work" => "Claude is building", Some(a) if m.online && a.state == "wait" => "Claude needs you", _ => m.day.as_str() };
+        let s = match m.agents.first() { _ if m.online && m.signals.state == "held" => "Claude needs you", Some(a) if m.online && a.state == "work" => "Claude is building", Some(a) if m.online && a.state == "wait" => "Claude needs you", _ => m.day.as_str() };
         let w = self.g.width(s, 30);
         self.g.text((W - w) / 2.0 + dx, 325.0 + dy, 30, s, 0x5E5A66);
     }
@@ -984,6 +1019,76 @@ impl App {
         self.wheel()
     }
 
+    // -------------------------------------------------------------- the signal box
+    fn signals(&self) -> signal::View {
+        let m = self.model.lock().unwrap();
+        if !m.online || self.writing.is_some() { signal::View::Board } else { signal::view(&m.signals, &self.sig) }
+    }
+    /// Words for Claude: the chat on the screen, or the one that just finished.
+    fn claude(&mut self, t: &str) {
+        let run = { let m = self.model.lock().unwrap(); (m.signals.state != "idle").then(|| m.signals.id.clone()) };
+        let Some(to) = run.or(self.sig.line.as_ref().map(|l| l.0.clone())).filter(|i| !i.is_empty()) else { return };
+        if t.trim().is_empty() { return }
+        self.say(format!("box\tgo\t{to}\t{}", link::escape(t)));
+        self.sig.page = 0; self.toast("Sent to Claude");
+    }
+    fn signal_touch(&mut self, kind: i32, id: i32, x: f32, y: f32) {
+        use signal::*;
+        let (v, now) = (self.signals(), Instant::now());
+        let ask = self.model.lock().unwrap().signals.ask.clone();
+        let n = ask.as_ref().map_or(0, |a| a.n);
+        match kind {
+            0 => {
+                self.fingers.insert(id, Finger { x, y, x0: x, y0: y, at: now, last: now, speed: 0.0, moving: false, moved: false });
+                let on = v == View::Held && inside((x, y), LEVER) || v == View::Work && inside((x, y), CORD);
+                if on && self.sig.grab.is_none() { self.sig.grab = Some((id, y, n)); self.buzz = true }
+            }
+            1 => {
+                let Some(f) = self.fingers.get_mut(&id) else { return };
+                f.x = x; f.y = y; f.moved |= (x - f.x0).hypot(y - f.y0) > 10.0;
+                if let Some((g, y0, _)) = self.sig.grab { if g == id {
+                    let was = self.sig.pull.abs() >= PULL;
+                    self.sig.pull = if v == View::Work { (y - y0).max(0.0) } else { y - y0 };
+                    if (self.sig.pull.abs() >= PULL) != was { self.buzz = true }       // the click of the catch
+                } }
+            }
+            _ => {
+                let Some(f) = self.fingers.remove(&id) else { return };
+                if let Some((g, _, was)) = self.sig.grab { if g == id {
+                    self.sig.grab = None;
+                    if self.sig.pull.abs() < PULL { return }
+                    self.buzz = true;
+                    // only for the request that was on the screen when the lever was taken
+                    if v == View::Held && was == n { self.say(format!("box\tlever\t{n}\t{}", (self.sig.pull > 0.0) as i32)) } else if v == View::Work && was == n { self.say("box\tcord".into()) }
+                    self.sig.page = 0;
+                    return
+                } }
+                if f.moved {
+                    if (y - f.y0).abs() < 90.0 { if x - f.x0 > 140.0 { self.sig.page = self.sig.page.saturating_sub(1) } else if x - f.x0 < -140.0 { self.sig.page += 1 } }
+                    return
+                }
+                match v {
+                    View::Line | View::Ticket if y < TOP => {
+                        if x > KEYS_AT { self.writing = Some((Some("*claude".into()), String::new())); self.ime = 2; self.buzz = true }
+                        else if x > SLIDES_AT { self.listen(3) }
+                        else if x > SPEAK_AT { self.buzz = true; self.sig = Default::default(); if v == View::Ticket { self.say("box\tclear".into()) } }
+                    }
+                    View::Pick if y >= PICKS.0 => {
+                        let i = ((y - PICKS.0) / PICKS.1) as usize;
+                        if ask.is_some_and(|a| i < a.picks.len().min(4)) { self.buzz = true; self.say(format!("box\tpick\t{n}\t{i}")) }
+                    }
+                    View::Pin if x >= PAD.0 && x < PAD.0 + 3.0 * PAD.2 && y >= PAD.1 => {
+                        let i = ((y - PAD.1) / PAD.3) as usize * 3 + ((x - PAD.0) / PAD.2) as usize;
+                        self.buzz = true;
+                        match i { 9 => self.sig.pin.clear(), 11 if self.sig.pin.len() >= 4 => { let p = std::mem::take(&mut self.sig.pin); self.sig.tried = Some(now); self.say(format!("box\tpin\t{p}")) } 11 => {}
+                            _ => if let (Some(k), true) = (KEYS.get(i), self.sig.pin.len() < 8) { self.sig.pin.push_str(k); self.sig.tried = None } }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     // -------------------------------------------------------------- air mouse: the phone upright, 480 wide and 854 high
     fn fly(&mut self, on: bool) {
         if on == self.air { return }
@@ -1081,6 +1186,7 @@ impl App {
         if self.air { return self.air_screen(m) }
         let room = &ROOMS[self.room];
         let deep = mix(room.wall, INK, 0.72);
+        let custom = if room.kind == Room::Signals { self.signals() } else { signal::View::Board };
         let held = self.held();
         let ready = m.fresh;
         let (boxes, on) = (self.boxes(), self.pedals());
@@ -1090,7 +1196,16 @@ impl App {
         let hot = self.fingers.values().any(|f| inside((f.x, f.y), HOME));
         g.rect(HOME.0, HOME.1, HOME.2, HOME.3, if hot { mix(deep, CREAM, 0.25) } else { deep });
         house::icon_home(g, HOME.0 + 20.0, HOME.1 + 16.0, CREAM);
-        if !(self.keys && room.kind == Room::Desk || self.setup && room.kind == Room::Garage) { g.text(106.0, 58.0, 42, match &self.writing { Some((Some(n), _)) if n == "*note" => "New note", Some((Some(_), _)) => "Change to-do", Some(_) => "New to-do", _ if self.answer => "Pip says", _ if self.reading => "Your briefing", _ if self.ear => "Sound", _ => room.name }, deep); }
+        if custom != signal::View::Board {
+            let g = &mut self.g;
+            self.sig.draw(g, &m.signals, if self.still { 0.0 } else { self.time }, dt, deep);
+            if matches!(custom, signal::View::Line | signal::View::Ticket) {
+                g.text(106.0, 58.0, 38, "Claude", deep);
+                house::key(g, SPEAK_AT, 120.0, "Chats", deep, CREAM); house::key(g, SLIDES_AT, 120.0, "Speak", deep, CREAM); house::key(g, KEYS_AT, W - LEFT - KEYS_AT, "Type", deep, CREAM);
+            }
+            return
+        }
+        if !(self.keys && room.kind == Room::Desk || self.setup && room.kind == Room::Garage) { g.text(106.0, 58.0, 42, match &self.writing { Some((Some(n), _)) if n == "*note" => "New note", Some((Some(n), _)) if n == "*claude" => "To Claude", Some((Some(_), _)) => "Change to-do", Some(_) => "New to-do", _ if self.answer => "Pip says", _ if self.reading => "Your briefing", _ if self.ear => "Sound", _ => room.name }, deep); }
         if ready && self.writing.is_none() && !matches!(room.kind, Room::Desk | Room::Garage) { self.bubble = Some(house::bubble(g, (W - LEFT - 150.0, 80.0), 0.0, "Your briefing is ready")); self.bubble_opens = true; }
 
         match room.kind {
@@ -1160,7 +1275,7 @@ impl App {
                 self.board.draw(g, dt, self.pressed);
                 if self.writing.is_some() {
                     house::key(g, KEYS_AT - 150.0, 142.0, "Cancel", deep, CREAM);
-                    house::key(g, KEYS_AT, W - LEFT - KEYS_AT, "Save", CREAM, INK);
+                    house::key(g, KEYS_AT, W - LEFT - KEYS_AT, if room.kind == Room::Signals { "Send" } else { "Save" }, CREAM, INK);
                 }
                 if room.kind == Room::Study && self.writing.is_none() { house::key(g, NOTE_AT, 104.0, "Note", deep, CREAM); house::key(g, SCAN_AT, 104.0, "Scan", deep, CREAM); }
                 let toast = self.toast.as_ref().filter(|t| t.1.elapsed() < Duration::from_secs(4));
@@ -1190,7 +1305,9 @@ fn wire() -> &'static Link {
 fn event(e: i32) { let _ = wire().2.lock().unwrap().send(e); }
 
 #[no_mangle]
-pub extern "C" fn Java_com_deskpip_phone_Core_listen(_: *mut c_void, _: *mut c_void) { wire(); }
+pub extern "C" fn Java_com_deskpip_phone_Core_listen(_: *mut c_void, _: *mut c_void) { link::power(true); wire(); }
+#[no_mangle]
+pub extern "C" fn Java_com_deskpip_phone_Core_rest(_: *mut c_void, _: *mut c_void) { link::power(false) }
 #[no_mangle]
 pub extern "C" fn Java_com_deskpip_phone_Core_next(_: *mut c_void, _: *mut c_void) -> i32 {
     let e = wire().3.lock().unwrap().recv().unwrap_or(0);
@@ -1198,7 +1315,7 @@ pub extern "C" fn Java_com_deskpip_phone_Core_next(_: *mut c_void, _: *mut c_voi
     e
 }
 #[no_mangle]
-pub extern "C" fn Java_com_deskpip_phone_Core_busy(_: *mut c_void, _: *mut c_void) -> u8 { (wire().0.lock().unwrap().online || keep::counting()) as u8 }
+pub extern "C" fn Java_com_deskpip_phone_Core_busy(_: *mut c_void, _: *mut c_void) -> u8 { (keep::counting() || sound::playing() || lent()) as u8 }
 #[no_mangle]
 pub extern "C" fn Java_com_deskpip_phone_Core_hushed(_: *mut c_void, _: *mut c_void) { RINGING.store(false, Relaxed) }
 
@@ -1213,7 +1330,7 @@ pub extern "C" fn Java_com_deskpip_phone_Core_init(_: *mut c_void, _: *mut c_voi
     *slot = Some(App {
         g, model, tx, still: still != 0, size, time: 0.0, last: now, awake: now, room: 0, open: false, zoom: 0.0, board: Board::new(), acts: vec![], page: 0,
         pip: house::Pip::new(), fingers: HashMap::new(), pressed: None, buzz: false, rest: (0.0, 0.0), scroll: 0.0, most: 0, drag: false, tapped: None,
-        trail: vec![], grav: (9.8, 0.0), centre: 0.0, steer: 0.0, drive: keep::drive(), setup: false, grab: None, spin: None, turned: 0.0, sent: now, air: false, lean: false, up: [0.0, 0.0, 9.8], flat: None, aim: Default::default(), sensed: [now; 2], sure: 3, recent: vec![], nudge: (0.0, 0.0), haul: false, felt: now, click: [None; 2], clicked: now, ear: false, trouble: None, wants: None, look: None, keys: false, mods: 0, ime: 0, reading: false, writing: None, asked: None, bubble: None, bubble_opens: false, nap: 0, talk: None, heard: String::new(), wave: vec![], inbox: String::new(), reply: String::new(), answer: false, toast: None, clip: String::new(), clip_seen: String::new(), slides: None, call: None, call_hidden: None, dim: false, deaf: false, down: None, flipped: false, flip_began: false, flip_on: false, focus_on: false, born: now,
+        trail: vec![], grav: (9.8, 0.0), centre: 0.0, steer: 0.0, drive: keep::drive(), setup: false, grab: None, spin: None, turned: 0.0, sent: now, air: false, lean: false, up: [0.0, 0.0, 9.8], flat: None, aim: Default::default(), sensed: [now; 2], sure: 3, recent: vec![], nudge: (0.0, 0.0), haul: false, felt: now, click: [None; 2], clicked: now, ear: false, trouble: None, wants: None, look: None, sig: Default::default(), keys: false, mods: 0, ime: 0, reading: false, writing: None, asked: None, bubble: None, bubble_opens: false, nap: 0, talk: None, heard: String::new(), wave: vec![], inbox: String::new(), reply: String::new(), answer: false, toast: None, clip: String::new(), clip_seen: String::new(), slides: None, call: None, call_hidden: None, dim: false, deaf: false, down: None, flipped: false, flip_began: false, flip_on: false, focus_on: false, born: now,
     });
 }
 #[no_mangle]

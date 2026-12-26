@@ -148,6 +148,7 @@ pub fn visit(at: &(String, String), pair: (String, Vec<u8>), model: &Mutex<Model
     let mut found = None;
     let mut quiet = Instant::now();
     loop {
+        if crate::link::off() { return Err("screen off".into()) }
         let came = wire.borrow_mut().peer.take();
         if came == Some(true) {
             let r = session(Relay(&wire), pair.clone(), model, out, events, &mut || { found = home(); found.is_some() });

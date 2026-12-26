@@ -385,7 +385,7 @@ namespace DeskPip
             if (fg == IntPtr.Zero || fg == Native.GetDesktopWindow() || fg == Native.GetShellWindow()) return false;
             if (fg == Mascot.Handle || (orbit != null && orbit.IsHandleCreated && fg == orbit.Handle)) return false;
             string cls = Native.ClassOf(fg);
-            if (cls == "WorkerW" || cls == "Progman" || cls == "Shell_TrayWnd") return false;
+            if (cls == "WorkerW" || cls == "Progman" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd") return false;
             Native.RECT r;
             if (!Native.GetWindowRect(fg, out r)) return false;
             Rectangle b = Screen.FromHandle(fg).Bounds;
@@ -722,6 +722,9 @@ namespace DeskPip
                 Phone.Paired ? Item(Phone.Connected ? "Unpair phone (connected)" : "Unpair phone", delegate { Phone.Unpair(); Say("Phone unpaired. Its key no longer works.", 5000); })
                              : Item("Pair phone over USB", delegate { PairPhone(); }),
                 Toggle(Phone.HasRelay ? "Reach my phone away from home" : "Reach my phone away from home (no relay set up)", Cfg.PhoneAway && Phone.HasRelay, v => { Cfg.PhoneAway = v; }),
+                Toggle("Use Claude from my phone", Cfg.PhoneClaude, v => { Cfg.PhoneClaude = v; if (!v) Phone.Box.Stop(); }),
+                Phone.Box.Busy ? Item("Stop the phone's Claude task", delegate { Phone.Box.Stop(); })
+                               : Item(Phone.Box.HasPin ? "Change the phone's PIN…" : "Set a PIN to use Claude away from home…", delegate { SetPhonePin(); }),
                 Item("Open settings folder", delegate { try { Process.Start("explorer.exe", "\"" + Settings.Dir + "\""); } catch { } }),
             };
         }
@@ -790,6 +793,15 @@ namespace DeskPip
             HideOrbit();
             DialogOpen = true;
             try { using (var f = new BriefSetupForm(this, K)) f.ShowDialog(); }
+            finally { DialogOpen = false; }
+        }
+
+        void SetPhonePin()
+        {
+            if (DialogOpen) return;
+            HideOrbit();
+            DialogOpen = true;
+            try { using (var f = new PinForm(Phone.Box.HasPin)) if (f.ShowDialog() == DialogResult.OK) { Phone.Box.SetPin(f.Pin); Say("PIN saved.", 4000); } }
             finally { DialogOpen = false; }
         }
 

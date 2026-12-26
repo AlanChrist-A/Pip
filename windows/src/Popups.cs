@@ -64,7 +64,7 @@ namespace DeskPip
             Size hs = TextRenderer.MeasureText("PIP", fHead);
             int w = Math.Max(ts.Width, S(90)) + S(28);
             int h = ts.Height + hs.Height + S(22);
-            Rectangle wa = Screen.PrimaryScreen.Bounds;
+            Rectangle wa = Screen.FromPoint(new Point(anchorX, anchorTop)).Bounds;
             int x = Math.Max(wa.Left + S(6), Math.Min(wa.Right - w - S(6), anchorX - w / 2));
             int y = anchorTop - h - S(6);
             Bounds = new Rectangle(x, y, w, h);

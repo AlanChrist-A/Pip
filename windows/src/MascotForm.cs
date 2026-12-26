@@ -13,14 +13,17 @@ namespace DeskPip
         readonly App app;
         readonly Timer timer = new Timer();
         Pose last;
-        Rectangle lane;
+        Rectangle lane;                        // the taskbar strip Pip is standing in right now
+        Rectangle[] lanes = new Rectangle[0];  // every strip he can walk through, left to right
+        float[] starts = new float[0];         // where each strip begins on that path (Brain.X counts along the path)
+        int atX, atY, clip;
         float s, groundY;
         bool down, dragging, hovering, goneHandled;
         Point downPt;
         int grabOffset;
 
         public Rectangle Lane { get { return lane; } }
-        public int CenterX { get { return Left + Width / 2; } }
+        public int CenterX { get { return Math.Min(Left + Width / 2, lane.Right - 1); } }
 
         protected override CreateParams CreateParams
         {
@@ -104,26 +107,85 @@ namespace DeskPip
         // Finds the taskbar and sizes/places the window inside it.
         public void Relayout(bool first)
         {
-            Rectangle l = FindLane();
-            if (!first && l == lane) return;
-            lane = l;
-            s = Math.Max(2f, (float)Math.Round(lane.Height * 0.72f / Sprite.H));
+            Rectangle home = FindLane();
+            Rectangle[] found = FindLanes(home);
+            if (!first && System.Linq.Enumerable.SequenceEqual(found, lanes)) return;
+            lanes = found;
+            s = Math.Max(2f, (float)Math.Round(home.Height * 0.72f / Sprite.H));
             int w = (int)(28 * s);
-            int h = lane.Height;
+            int h = home.Height;
             groundY = h - (float)Math.Round((h - Sprite.H * s) * 0.3f);
             Brain.S = s;
             Brain.Headroom = Math.Max(4f, groundY - Sprite.H * s - 1f);
-            Brain.LaneL = lane.Left;
-            Brain.LaneR = Math.Max(lane.Left, lane.Right - w);
+            // The home strip keeps its real position; its neighbours follow on from it without gaps. (Screens with
+            // different scaling look far apart to this process even when they touch.)
+            starts = new float[lanes.Length];
+            int hm = Array.IndexOf(lanes, home);
+            starts[hm] = home.Left;
+            for (int i = hm + 1; i < lanes.Length; i++) starts[i] = starts[i - 1] + lanes[i - 1].Width;
+            for (int i = hm - 1; i >= 0; i--) starts[i] = starts[i + 1] - lanes[i].Width;
+            Brain.LaneL = starts[0];
+            Brain.LaneR = Math.Max(starts[0], starts[lanes.Length - 1] + lanes[lanes.Length - 1].Width - w);
             if (first)
             {
                 float x = app.Cfg.LastX;
-                Brain.X = (x >= Brain.LaneL && x <= Brain.LaneR) ? x : lane.Left + lane.Width * 0.68f;
+                Brain.X = (x >= Brain.LaneL && x <= Brain.LaneR) ? x : home.Left + home.Width * 0.68f;
             }
             Brain.X = Math.Max(Brain.LaneL, Math.Min(Brain.LaneR, Brain.X));
-            Bounds = new Rectangle((int)Math.Round(Brain.X), lane.Top, w, h);
+            int k = LaneAt(Brain.X);
+            lane = lanes[k];
+            atX = lane.Left + (int)Math.Round(Brain.X - starts[k]);
+            atY = lane.Bottom - h;
+            Bounds = new Rectangle(atX, atY, w, h);
+            Clip();
             last = null;
             Invalidate();
+        }
+
+        // The home taskbar plus the matching strip of every screen beside it, left to right.
+        static Rectangle[] FindLanes(Rectangle home)
+        {
+            var all = new System.Collections.Generic.List<Rectangle>();
+            all.Add(home);
+            Screen[] screens = Screen.AllScreens;
+            Array.Sort(screens, delegate(Screen a, Screen b) { return a.Bounds.Left.CompareTo(b.Bounds.Left); });
+            int left = 0;
+            foreach (Screen sc in screens)
+            {
+                if (sc.Primary) continue;
+                int th = sc.Bounds.Bottom - sc.WorkingArea.Bottom;
+                if (th < 24) th = home.Height;
+                var r = new Rectangle(sc.Bounds.Left, sc.Bounds.Bottom - th, sc.Bounds.Width, th);
+                if (r.Right <= home.Left) all.Insert(left++, r);
+                else if (r.Left >= all[all.Count - 1].Right) all.Add(r);      // screens above or below are left out
+            }
+            return all.ToArray();
+        }
+
+        // Which strip a point on the path belongs to.
+        int LaneAt(float x)
+        {
+            for (int i = lanes.Length - 1; i > 0; i--) if (x >= starts[i]) return i;
+            return 0;
+        }
+
+        // Screen position to path position, for dragging.
+        float ToPath(int x)
+        {
+            for (int i = lanes.Length - 1; i > 0; i--) if (x >= lanes[i].Left) return starts[i] + x - lanes[i].Left;
+            return starts[0] + Math.Min(x - lanes[0].Left, lanes[0].Width);
+        }
+
+        // While Pip steps off one screen, the part of him past its edge is hidden, or it would show at the wrong
+        // height on the next one.
+        void Clip()
+        {
+            int show = Math.Max(0, Math.Min(Width, lane.Right - atX));
+            if (show == clip) return;
+            clip = show;
+            Region old = Region;
+            Region = show < Width && lane != lanes[lanes.Length - 1] ? new Region(new Rectangle(0, 0, show, Height)) : null;
+            if (old != null) old.Dispose();
         }
 
         static Rectangle FindLane()
@@ -153,7 +215,8 @@ namespace DeskPip
         public void KeepOnTop()
         {
             if (!Visible) return;
-            IntPtr tray = FindWindow("Shell_TrayWnd", null);
+            bool home = Screen.PrimaryScreen.Bounds.Contains(lane.Left, lane.Top);
+            IntPtr tray = FindWindow(home ? "Shell_TrayWnd" : "Shell_SecondaryTrayWnd", null);
             if (tray == IntPtr.Zero) return;
             IntPtr above = Native.GetWindow(tray, GW_HWNDPREV);
             IntPtr justAboveTray = above;
@@ -170,10 +233,19 @@ namespace DeskPip
         {
             if (hovering && !dragging) Brain.CursorDX = Cursor.Position.X - CenterX;
             Brain.Tick();
-            int nx = (int)Math.Round(Brain.X);
-            if (nx != Left)
-                Native.SetWindowPos(Handle, IntPtr.Zero, nx, lane.Top, 0, 0,
+            int k = LaneAt(Brain.X);
+            int nx = lanes[k].Left + (int)Math.Round(Brain.X - starts[k]);
+            int ny = lanes[k].Bottom - Height;
+            bool crossed = lanes[k] != lane;
+            lane = lanes[k];
+            if (nx != atX || ny != atY)
+            {
+                atX = nx; atY = ny;
+                Native.SetWindowPos(Handle, IntPtr.Zero, nx, ny, 0, 0,
                     Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | SWP_NOZORDER);   // walking never changes the layer
+                Clip();
+            }
+            if (crossed) KeepOnTop();                                            // now standing on another screen's taskbar
             if (!Brain.P.Same(last))
             {
                 last = Brain.P.Clone();
@@ -212,7 +284,7 @@ namespace DeskPip
                 app.HideBubble();
                 timer.Interval = 33;
             }
-            if (dragging) Brain.DragTo(Cursor.Position.X - grabOffset);
+            if (dragging) Brain.DragTo(ToPath(Cursor.Position.X) - grabOffset);
         }
 
         protected override void OnMouseUp(MouseEventArgs e)

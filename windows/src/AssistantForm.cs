@@ -339,7 +339,7 @@ int mbw = S(72), mbh = S(20);
                 y += buttons.Height + S(4);
             }
             int height = y + S(4);
-            Rectangle wa = Screen.PrimaryScreen.Bounds;
+            Rectangle wa = Screen.FromPoint(new Point(anchorX, anchorTop)).Bounds;
             int x = Math.Max(wa.Left + S(8), Math.Min(wa.Right - w - S(8), anchorX - w / 2));
             Bounds = new Rectangle(x, anchorTop - height - S(10), w, height);
             Invalidate();

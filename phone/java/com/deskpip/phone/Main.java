@@ -48,7 +48,6 @@ public final class Main extends Activity implements GLSurfaceView.Renderer, Sens
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
-        startService(new Intent(this, Ears.class));
         rung(getIntent());
         still = Settings.Global.getFloat(getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f;
         sensors = (SensorManager) getSystemService(SENSOR_SERVICE);
@@ -105,6 +104,7 @@ public final class Main extends Activity implements GLSurfaceView.Renderer, Sens
 
     @Override protected void onResume() {
         super.onResume();
+        startService(new Intent(this, Ears.class));
         view.onResume();
         registerReceiver(power, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         sensors.registerListener(this, sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER), SensorManager.SENSOR_DELAY_FASTEST);

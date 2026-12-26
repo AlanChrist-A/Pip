@@ -81,6 +81,7 @@ namespace DeskPip
 
         // ---- v5.4 calm mode: when true Pip stays exactly where it is (no wandering or self-positioning)
         public bool CalmMode = false;
+        public bool PhoneClaude = true;  // the phone may use Claude Code on this laptop
         public bool PhoneAway = true;    // reach the phone through the relay when it is not on this Wi-Fi
 
         public static readonly string Dir = Path.Combine(
@@ -200,6 +201,7 @@ namespace DeskPip
             S(d, "wisprf_hotkey", ref s.WisprFlowHotkey);
             s.CalmMode = B(d, "calm_mode", false);
             s.PhoneAway = B(d, "phone_away", true);
+            s.PhoneClaude = B(d, "phone_claude", true);
             if (s.VoiceHotkey == "Ctrl+Alt+Space") s.VoiceHotkey = "Ctrl+M";            // v5.3: old default -> new default
             s.WisprFlowHotkey = "CapsLock";                                              // Pip drives Wispr through Caps Lock only
             return s;
@@ -293,6 +295,7 @@ namespace DeskPip
                 sb.AppendLine("wisprf_hotkey=" + WisprFlowHotkey);
                 sb.AppendLine("calm_mode=" + CalmMode);
                 sb.AppendLine("phone_away=" + PhoneAway);
+                sb.AppendLine("phone_claude=" + PhoneClaude);
                 sb.AppendLine("live_engine=" + LiveEngine);
                 sb.AppendLine("live_model=" + LiveModel);
                 sb.AppendLine("live_language=" + LiveLanguage);

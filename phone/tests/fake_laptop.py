@@ -1,11 +1,14 @@
 """A pretend laptop with made-up data. Pairs the phone to itself, checks the link refuses strangers,
 then plays scenes and prints every command the phone sends. Nothing on this computer is controlled.
-Usage: python -I tests/fake_laptop.py <phone ip> <folder for screenshots> [controls|ring|buttons|lag|new|offline|extras|answers|still|hands]   (controls: skip the boards; ring: only the inbox and find-vivo, which is LOUD)
+Usage: python -I tests/fake_laptop.py <phone ip> <folder for screenshots> [controls|ring|buttons|lag|new|offline|extras|answers|still|hands|signals]   (controls: skip the boards; ring: only the inbox and find-vivo, which is LOUD)
 Pair the real laptop again afterwards."""
 import atexit, os, secrets, socket, ssl, subprocess, sys, threading, time
 IP, OUT = sys.argv[1], sys.argv[2]
 ADB = os.path.expandvars(r'%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe')
 def adb(*a): return subprocess.run([ADB, '-d', *a], capture_output=True, timeout=20).stdout
+
+# Another phone or tablet may be the one on USB. Touch nothing unless it is the phone we were told about.
+if f'inet {IP}/' not in adb('shell', 'ip addr show wlan0').decode(errors='replace'): sys.exit(f'STOP: the device on USB is not the phone at {IP}')
 
 def cert(name):
     k, c = os.path.join(OUT, name + '.key'), os.path.join(OUT, name + '.crt')
@@ -136,6 +139,24 @@ if sys.argv[3:] == ['still']:       # the air mouse, with the phone lying still
     scene(extra=TODOS); time.sleep(1)
     tap(700, 350); time.sleep(1.2); tap(366, 44); time.sleep(1.5); said(); time.sleep(7); print('compass    ', [l.strip()[-70:] for l in adb('shell', 'dumpsys sensorservice').decode(errors='replace').splitlines() if 'yas533-mag' in l][:1]); time.sleep(3); L = [l.split('\t') for l in said() if l.startswith('move')]
     print('lying still for 10 s:', len(L), 'moves, ends', (sum(int(l[1]) for l in L), sum(int(l[2]) for l in L)), 'pixels away'); shot('75-air'); sys.exit()
+if sys.argv[3:] == ['signals']:     # Claude Code from the phone, with made-up chats
+    LN = ''.join(f'line\t{i:08x}-0000-4000-8000-000000000000\t{t}\t{p}\t{m}\t{o}\n' for i, (t, p, m, o) in enumerate([('Rocket landing page', 'RocketLab', 0, 1), ('Fix the checkout total', 'Shopfront', 34, 0), ('Tidy the photo importer', 'Notes App', 190, 0), ('Write the release notes', 'RocketLab', 3000, 0)])) + 'yard\t11\tRocketLab\nyard\t12\tShopfront\n'
+    ID = '00000001-0000-4000-8000-000000000000'
+    def box(st, door=0, run=1, secs=0, steps=0, files=0, more=''): scene(extra=TODOS + f'box\t{st}\t{door}\t{run}\tFix the checkout total\t{secs}\t{steps}\t{files}\t0\t{ID}\n' + more)
+    H = 'halt\tRead cart.ts\nhalt\tSearch roundTotal\nhalt\tEdit cart.ts\n'
+    box('idle', run=0); time.sleep(1.5); shot('80-lawn'); said(); tap(300, 462); time.sleep(1); print('look       ', set(l for l in said() if l[:3] == 'box')); box('idle', run=0, more=LN); time.sleep(2.5); shot('81-chats')
+    tap(300, 166); time.sleep(1.5); print('chosen     ', [l for l in said() if l[:3] == 'box'][-1:]); box('idle', run=0, more=LN + f'last\t{ID}\tThe total is right now. Two tests still fail:\\n\\n1. cart.test.ts, line 40\\n2. tax.test.ts, line 12\\n\\nShall I fix them?\n'); time.sleep(1); shot('82-chat')
+    tap(787, 44); time.sleep(1.5); tap(510, 320); tap(636, 257); time.sleep(.5); shot('83-type'); said(); tap(787, 450); time.sleep(.6); print('sent       ', [l for l in said() if l[:3] == 'box'])
+    box('work', secs=48, steps=3, more=H + 'word\tThe rounding happens twice. I will remove the second one.\n'); time.sleep(2); fps('train'); shot('84-working'); swipe(764, 150, 764, 200, 300); time.sleep(.4); print('short pull ', [l for l in said() if l[:3] == 'box' and 'look' not in l]); swipe(764, 150, 764, 330, 500); time.sleep(.4); print('cord       ', [l for l in said() if l[:3] == 'box' and 'look' not in l])
+    A = 'ask\t5\ty\tChange a file?\tE:\\\\Work\\\\Shopfront\\\\src\\\\cart.ts\\n\\nOLD\\nconst total = roundTotal(roundTotal(sum));\\n\\nNEW\\nconst total = roundTotal(sum);\n'
+    box('held', secs=60, steps=3, more=H + A); time.sleep(1.5); shot('85-held'); tap(748, 420); swipe(748, 280, 748, 330, 300); time.sleep(.3); print('tap, nudge ', [l for l in said() if l[:3] == 'box' and 'look' not in l])
+    front(); pp = subprocess.Popen([ADB, '-d', 'shell', 'input swipe 748 280 748 400 2500']); time.sleep(2.3); shot('86-pulling'); pp.wait(); time.sleep(.4); print('pull down  ', [l for l in said() if l[:3] == 'box' and 'look' not in l])
+    box('held', secs=60, more=A.replace('ask\t5', 'ask\t6')); time.sleep(1.2); swipe(748, 280, 748, 150, 500); time.sleep(.4); print('push up    ', [l for l in said() if l[:3] == 'box' and 'look' not in l])
+    box('held', secs=70, more='ask\t7\tq\tWhich rounding should the shop use?\t\npick\tHalf up\tWhat most shops do\npick\tHalf even\tWhat banks do\npick\tAlways down\tNever overcharges\n'); time.sleep(1.2); shot('87-question'); tap(300, 290); time.sleep(.4); print('pick       ', [l for l in said() if l[:3] == 'box' and 'look' not in l])
+    box('done', secs=252, steps=9, files=2, more=H + 'word\tFixed. The total was rounded twice.\\n\\nBoth tests pass now. I changed cart.ts and tax.ts.\n'); time.sleep(1.5); shot('88-ticket')
+    box('held', secs=60, more=A.replace('ask\t5', 'ask\t8')); time.sleep(.6); home(); time.sleep(1); shot('89-lawn-held'); box('idle', door=1); time.sleep(.6); tap(300, 462); time.sleep(1.5); said()
+    for x, y in ((317, 210), (427, 210), (537, 210), (317, 280)): tap(x, y)
+    shot('90-pin'); tap(537, 430); time.sleep(.4); print('pin        ', [l for l in said() if l[:3] == 'box']); sys.exit()
 if sys.argv[3:] == ['hands']:
     # Voice, sound, air mouse, garage, workshop. Talking opens the phone's microphone; its sound is only counted here.
     X = AG.replace('wait', 'work') + 'job\tChatGPT\tANSWERING\t1\tnow\njob\tNode\tSERVING\t2\t:5173\n'

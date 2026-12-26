@@ -13,6 +13,8 @@
 - **Talking** fills the screen: Listening, Sending, then what happened. Two big buttons, Throw away and Send. It never closes on its own before saying how it ended.
 - After sending: Pip is thinking, then Pip says. The answer stays a minute, or until a tap.
 - **Whole-screen moments:** a call (green 2F5D50, Decline left, Answer right) and find-my-phone. Slides turn the trackpad into two big halves.
+- **Signal box:** Claude Code as a railway on the lawn. Chats are lines, a working Claude is a train with Pip driving, a permission request is a red semaphore. Allow and refuse need a real pull of the lever (104 units, with a click at the catch), never a tap. The cord stops the train. A run ends as a ticket. Vibrations are signal-box bell codes: one long "attention", 2-1 finished, 6 failed.
 - **Icon:** Pip from `pip.ico`, whole pixels only, on the study's teal wall and floor. The status bar uses his white outline.
 - **Night:** black, a dim amber clock that wanders a little, five frames a second. The first touch only wakes it.
 - **Words:** plain and short. Say what is wrong and what fixes it.
+- **Screen off means off:** the link closes and every thread stops after 5 seconds unless a focus timer, the laptop's sound or a lent microphone is in use. Listening in the background held the phone awake and emptied the battery in a day.

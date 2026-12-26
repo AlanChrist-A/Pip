@@ -7,7 +7,6 @@
   <uses-permission android:name="android.permission.WAKE_LOCK"/>
   <uses-permission android:name="android.permission.RECORD_AUDIO"/>
   <uses-permission android:name="android.permission.CAMERA"/>
-  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
   <!-- debuggable: pairing writes the key with run-as over an authorised USB cable -->
   <application android:label="Pip" android:icon="@mipmap/pip" android:hasCode="true" android:debuggable="true" android:allowBackup="false" android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
     <activity android:name=".Main" android:exported="true" android:launchMode="singleTask" android:screenOrientation="landscape" android:configChanges="orientation|keyboardHidden|screenSize">
@@ -18,8 +17,5 @@
     </activity>
     <activity android:name=".Lens" android:exported="false" android:screenOrientation="landscape" android:configChanges="orientation|keyboardHidden|screenSize"/>
     <service android:name=".Ears" android:exported="false"/>
-    <receiver android:name=".Boot">
-      <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter>
-    </receiver>
   </application>
 </manifest>

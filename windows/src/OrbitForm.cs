@@ -52,7 +52,7 @@ namespace DeskPip
 
         public void ShowAt(int pipCenterX, int laneTop)
         {
-            Rectangle sb = Screen.PrimaryScreen.Bounds;
+            Rectangle sb = Screen.FromPoint(new Point(pipCenterX, laneTop)).Bounds;
             int left = Math.Max(sb.Left, Math.Min(sb.Right - View.W, pipCenterX - View.W / 2));
             View.Cx = (pipCenterX - left) / View.K;
             View.Selected = -1;

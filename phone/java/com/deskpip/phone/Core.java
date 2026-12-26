@@ -4,9 +4,10 @@ import java.nio.ByteBuffer;
 
 final class Core {
     static { System.loadLibrary("pip"); }
-    static native void listen();                 // opens the link; later calls do nothing
-    static native int next();                    // blocks: 0 stop ringing, 1 ring, 2 Claude needs you, 3 Claude finished, 4 the laptop came or went, 5 play(), 6 lent() changed
-    static native boolean busy();                // the laptop is connected or the focus timer is running
+    static native void listen();                 // opens the link, or opens it again after rest()
+    static native void rest();                   // closes the link and stops every thread until listen()
+    static native int next();                    // blocks: 0 stop ringing, 1 ring, 2 Claude needs you, 3 Claude finished, 4 the laptop came or went, 5 play(), 6 lent() changed, 8 Claude needs a yes, 9 the run from this phone finished, 10 it failed
+    static native boolean busy();                // a focus timer, the laptop's sound or a lent microphone: reasons to go on with the screen off
     static native void hushed();
     static native int play(ByteBuffer b);        // fills it with the laptop's sound, 48 kHz stereo 16 bit; blocks; 0 = over
     static native boolean lent();                // the laptop is using this phone's microphone

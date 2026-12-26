@@ -1079,7 +1079,7 @@ namespace DeskPip
                 case Kind.Status: Status(s); next(); return;
                 case Kind.Lock: next(); LockWorkStation(); return;
                 case Kind.FindPhone:
-                    ui.Log(app.Phone.Ring() ? "✓ Ringing your phone. Tap its screen to stop it." : "✗ I can't reach your phone. It needs to be on, on this Wi-Fi, with the Pip app opened once.");
+                    ui.Log(app.Phone.Ring() ? "✓ Ringing your phone. Tap its screen to stop it." : "✗ I can't reach your phone. Its screen must be on with Pip open. With the screen off, Pip on the phone is shut down to save battery.");
                     next();
                     return;
                 case Kind.Screenshot:

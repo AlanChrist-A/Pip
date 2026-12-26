@@ -28,6 +28,47 @@ namespace DeskPip
             finally { Directory.Delete(d, true); }
         }
 
+        static void Signals()
+        {
+            var b = new SignalBox(null, "none");
+            Func<string, bool, bool> has = delegate (string t, bool guarded) { return b.Report(guarded).Contains(t); };
+            string rid = "\"type\":\"control_request\",\"request_id\":\"r1\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":";
+            b.Hear("{" + rid + "\"PowerShell\",\"input\":{\"command\":\"del secret.txt\"}}}");
+            Ok(has("box\theld\t0\t", false) && has("ask\t1\ty\tRun this command?\tdel secret.txt\n", false), "a request reaches the phone: " + b.Report(false));
+            b.UsePin(null);
+            Ok(has("box\theld\t2\t", true) && !has("secret", true), "no PIN set: nothing but the state leaves");
+            b.UsePin("4821");
+            Ok(has("box\theld\t1\t", true) && !has("secret", true), "the PIN is needed away from home");
+            b.Take("box\tlever\t1\t1".Split('\t'), true);
+            Ok(has("ask\t1\t", false), "a lever without the PIN does nothing");
+            b.UsePin("4821"); b.Take("box\tpin\t1111".Split('\t'), true); b.Take("box\tpin\t4821".Split('\t'), true);
+            Ok(has("ask\t1\t", true), "the right PIN opens it");
+            b.UsePin("4821");
+            for (int i = 0; i < 5; i++) b.Take("box\tpin\t0000".Split('\t'), true);
+            b.Take("box\tpin\t4821".Split('\t'), true);
+            Ok(has("box\theld\t3\t", true), "five wrong PINs shut it, even for the right one");
+            b.Take("box\tlever\t9\t1".Split('\t'), false);
+            Ok(has("ask\t1\t", false), "a pull for another request does nothing");
+            b.Take("box\tlever\t1\t0".Split('\t'), false);
+            Ok(!has("ask\t", false) && has("box\twork\t0\t", false), "a pull answers it once");
+            b.Hear("{" + rid + "\"AskUserQuestion\",\"input\":{\"questions\":[{\"question\":\"One?\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]},{\"question\":\"Two?\",\"options\":[{\"label\":\"C\"}]}]}}}");
+            b.Take("box\tpick\t2\t7".Split('\t'), false);
+            Ok(has("ask\t2\tq\tOne?\t\npick\tA\t\npick\tB\t\n", false), "a question with its choices: " + b.Report(false));
+            b.Take("box\tpick\t2\t1".Split('\t'), false);
+            Ok(has("ask\t3\tq\tTwo?", false), "then the next question");
+            b.Hear("{\"type\":\"control_cancel_request\",\"request_id\":\"r1\"}");
+            Ok(!has("ask\t", false), "a withdrawn request goes away");
+            b.Hear("half a line {"); b.Hear("{\"type\":\"result\",\"is_error\":true,\"result\":\"Not logged in \\u00b7 Please run /login\"}");
+            Ok(has("box\tfailed\t", false) && has("claude auth login", false), "signed out is explained");
+            var big = Json.Parse("{\"file_path\":\"a.txt\",\"content\":\"" + new string('x', 5000) + "\"}") as System.Collections.Generic.Dictionary<string, object>;
+            Ok(SignalBox.Detail("Write", big).StartsWith("NOT ALL OF IT FITS HERE: 2007 more"), "a cut request says so");
+            string odd = "{\"a\":[1,true,null,\"q\\\"\\n\\u00e9\"],\"b\":{\"c\":1.5}}";
+            Ok(SignalBox.Write(Json.Parse(SignalBox.Write(Json.Parse(odd)))) == SignalBox.Write(Json.Parse(odd)) && SignalBox.Write(Json.Parse(odd)) == "{\"a\":[1,true,null,\"q\\\"\\n\u00e9\"],\"b\":{\"c\":1.5}}", "input goes back unchanged: " + SignalBox.Write(Json.Parse(odd)));
+            Ok(SignalBox.TitleOf("cut in half\"}\n{\"type\":\"custom-title\",\"customTitle\":\"Rocket\"}\n{\"type\":\"assistant\",\"cwd\":\"E:\\\\R\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Done.\"}]}}\n") == "Rocket|E:\\R|Done.", "a chat's title, folder and last words");
+            Ok(SignalBox.GoodPin("1234") && !SignalBox.GoodPin("123") && !SignalBox.GoodPin("12a4") && !SignalBox.GoodPin("123456789") && !SignalBox.GoodPin("1234\n"), "PIN rules");
+            Ok(!SignalBox.Args(null, false).Contains("dangerously") && SignalBox.Args(null, false).Contains("--permission-mode manual"), "Claude always asks");
+        }
+
         static System.Net.WebSockets.ClientWebSocket Join(string origin)
         {
             var w = new System.Net.WebSockets.ClientWebSocket();
@@ -101,6 +142,8 @@ namespace DeskPip
                 Ok(Parser.ParseAll(PhoneLink.Phrase(b))[0].Kind != Kind.Unknown, "button " + b);
             Ok(PhoneLink.Phrase("open cmd") == null && PhoneLink.Phrase("") == null, "nothing outside the list runs");
 
+            Signals();
+            Ok(PhoneLink.AwayOk("box\tlook") && !PhoneLink.AwayOk("boxer"), "Claude works away from home");
             foreach (string s in new[] { "ping", "media\tplay", "op\tx", "run\tlock", "run\tbrief" }) Ok(PhoneLink.AwayOk(s), "away: " + s);
             foreach (string s in new[] { "move\t1\t1", "button\t0\t1", "scroll\t9", "text\ta", "key\tenter", "say\tlock", "clip", "clip\tx", "call\t1", "mic\t1", "pcm\tAAAA", "scan\t5000", "part\tAA==", "run\tcode", "wheel\t0\t1\t0\t0", "run\tshot", "run\tmute", "run\tlock\tx", "ear", "ear\t4", "earmic\t1", "look\tshop", "" }) Ok(!PhoneLink.AwayOk(s), "never away: " + s);
 

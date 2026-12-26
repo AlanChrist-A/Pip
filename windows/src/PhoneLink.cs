@@ -29,6 +29,7 @@ namespace DeskPip
         const string Package = "com.deskpip.phone";
         static readonly string RelayPath = Path.Combine(Settings.Dir, "phone-relay.dat");
         static readonly string FilePath = Path.Combine(Settings.Dir, "phone.dat");
+        static readonly string LastPath = Path.Combine(Settings.Dir, "phone-ip.txt");     // a sleeping phone misses the broadcast; its certificate still decides
         static readonly byte[] Entropy = Encoding.UTF8.GetBytes("DeskPip.phone");
 
         readonly App app;
@@ -36,6 +37,7 @@ namespace DeskPip
         readonly object gate = new object();
         string token;                       // null = not paired
         X509Certificate2 cert;
+        bool met;                               // the last attempt reached the phone
         IPAddress last, refused;            // refused: answered, but couldn't prove it is the phone
         TcpClient live;
         ClientWebSocket away;
@@ -48,11 +50,12 @@ namespace DeskPip
         readonly PhoneMic mic;
         readonly PhoneSound sound;
         readonly Activity activity = new Activity();
+        public readonly SignalBox Box;
         readonly object pen = new object();     // one writer at a time: the state each second, and sound in between
         SslStream home;
         long shopAt, denAt;                     // when the phone last showed the Workshop or the sound board
 
-        public PhoneLink(App app, Action<Action> ui) { this.app = app; this.ui = ui; mic = new PhoneMic(ui, delegate { return app.Assistant; }); sound = new PhoneSound(SendHome, delegate (string s) { ui(delegate { app.Say(s, 9000); }); }); }
+        public PhoneLink(App app, Action<Action> ui) { this.app = app; this.ui = ui; Box = new SignalBox(delegate (string s, bool open) { ui(delegate { app.Say(s, 9000); if (open && app.PendingBrief == null) { app.PendingBrief = Box.OpenHere; app.PendingBriefAt = DateTime.Now; } }); }, null); mic = new PhoneMic(ui, delegate { return app.Assistant; }); sound = new PhoneSound(SendHome, delegate (string s) { ui(delegate { app.Say(s, 9000); }); }); }
         public bool Ring() { ring = Connected || ConnectedAway; return ring; }
 
         // The only things the phone can ask Pip to run, whatever it sends.
@@ -90,6 +93,7 @@ namespace DeskPip
             input.Dispose();
             mic.Dispose();
             sound.Dispose();
+            Box.Dispose();
         }
 
         void OnSession(object s, SessionSwitchEventArgs e)
@@ -177,16 +181,20 @@ namespace DeskPip
         // ------------------------------------------------------------- connection
         void Loop()
         {
+            try { IPAddress.TryParse(File.ReadAllText(LastPath).Trim(), out last); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            int misses = 0;
             while (!stop)
             {
                 if (token != null)
                 {
+                    met = false;
                     try { Session(); } catch { }
                     Connected = false;
                     input.ReleaseAll();
                     lock (gate) if (live != null) { try { live.Close(); } catch { } live = null; }      // not Drop(): the away line must survive this
                 }
-                Thread.Sleep(token == null ? 2000 : 3000);
+                misses = met || ConnectedAway ? 0 : misses + 1;
+                Thread.Sleep(token == null ? 2000 : misses < 20 ? 3000 : 10000);       // every knock wakes a sleeping phone and costs it battery
             }
         }
 
@@ -246,7 +254,7 @@ namespace DeskPip
             c.NoDelay = true;
             c.ReceiveTimeout = 10000;           // the phone pings every 3 s
             c.SendTimeout = 5000;
-            Serve(c.GetStream(), false, delegate { try { c.Close(); } catch { } }, delegate { last = peer; refused = null; Connected = true; });
+            Serve(c.GetStream(), false, delegate { try { c.Close(); } catch { } }, delegate { last = peer; refused = null; met = Connected = true; try { File.WriteAllText(LastPath, peer.ToString()); } catch (IOException) { } catch (UnauthorizedAccessException) { } });
         }
 
         // One conversation with the phone, at home or through the relay. Nothing is sent until it proves itself.
@@ -267,7 +275,7 @@ namespace DeskPip
                     writer = new Thread(delegate () { Push(tls, remote, over, close); }) { IsBackground = true, Name = "PhoneLink.push" };
                     writer.Start();
                     string line;
-                    while (!stop && token == expect && (line = reader.Next()) != null) if (!remote || AwayOk(line)) Command(line);
+                    while (!stop && token == expect && (line = reader.Next()) != null) if (!remote || AwayOk(line)) Command(line, remote);
                 }
                 finally { over.Set(); if (writer != null) writer.Join(6000); }
             }
@@ -278,7 +286,7 @@ namespace DeskPip
         public static bool AwayOk(string line)
         {
             string head = line.Split('\t')[0];
-            return head == "ping" || head == "op" || head == "media" || line == "run\tlock" || line == "run\tbrief";
+            return head == "ping" || head == "op" || head == "media" || head == "box" || line == "run\tlock" || line == "run\tbrief";
         }
 
         public static void SaveRelay(string host, string key)
@@ -451,6 +459,7 @@ namespace DeskPip
                     if (remote && !app.Cfg.PhoneAway) break;
                     string crew = agents.Read();
                     if (!remote) crew += sound.Report(!locked && Lately(ref denAt)) + (!locked && Lately(ref shopAt) ? activity.Read() : "") + mic.Said;
+                    if (app.Cfg.PhoneClaude) crew += Box.Report(remote || locked);
                     string state = null;
                     using (var ready = new ManualResetEvent(false))
                     {
@@ -460,7 +469,7 @@ namespace DeskPip
                     byte[] b = Encoding.UTF8.GetBytes("begin\n" + (remote ? "away\n" : "relay\t" + (app.Cfg.PhoneAway && relayHost != null ? relayHost + "\t" + relayKey : "\t") + "\ntime\t" + (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds + "\n") + state + crew + (remote || locked ? "" : (!sound.MicOn && mic.Ready(app.Cfg) ? "wispr\n" : "") + (mic.On ? "mic\n" : "")) + (ring ? "ring\n" : "") + "end\n");
                     ring = false;
                     lock (pen) { tls.Write(b, 0, b.Length); if (!remote) home = tls; }
-                    if (over.WaitOne(remote ? 3000 : 1000)) return;
+                    if (over.WaitOne(remote && !Box.Busy ? 3000 : 1000)) return;
                 }
             }
             catch { }
@@ -574,11 +583,11 @@ namespace DeskPip
         }
 
         // ------------------------------------------------------------- commands, phone to laptop
-        void Command(string line)
+        void Command(string line, bool remote)
         {
             string[] a = line.Split('\t');
             int x, y, z;
-            if (locked && a[0] != "media" && a[0] != "op" && a[0] != "scan" && a[0] != "part" && a[0] != "scanned") return;
+            if (locked && a[0] != "box" && a[0] != "media" && a[0] != "op" && a[0] != "scan" && a[0] != "part" && a[0] != "scanned") return;
             switch (a[0])
             {
                 case "move": if (a.Length == 3 && Int(a[1], 400, out x) && Int(a[2], 400, out y)) input.Move(x, y); break;
@@ -622,6 +631,7 @@ namespace DeskPip
                     });
                     break;
                 case "op": ui(delegate { Ops.Take(a); }); break;
+                case "box": if (app.Cfg.PhoneClaude) Box.Take(a, remote || locked); break;
                 case "media":
                     if (a.Length != 2) break;
                     if (a[1] == "next") Media.Send(Media.Next); else if (a[1] == "prev") Media.Send(Media.Prev); else if (a[1] == "play") Media.Send(Media.PlayPause);
@@ -1030,7 +1040,7 @@ namespace DeskPip
             return s;
         }
 
-        static string Tail(string path)
+        public static string Tail(string path)
         {
             using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             {

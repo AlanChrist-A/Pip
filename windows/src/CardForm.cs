@@ -89,7 +89,7 @@ namespace DeskPip
             rows.Clear(); rows.AddRange(content);
             buttons.Clear(); buttons.AddRange(btns);
             scroll = 0;
-            Rectangle wa = Screen.PrimaryScreen.Bounds;
+            Rectangle wa = Screen.FromPoint(new Point(anchorX, anchorTop)).Bounds;
             int w = S(LW), h = S(LH);
             int x = Math.Max(wa.Left + S(8), Math.Min(wa.Right - w - S(8), anchorX - w / 2));
             Bounds = new Rectangle(x, anchorTop - h - S(10), w, h);
